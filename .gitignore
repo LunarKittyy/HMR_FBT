@@ -1,0 +1,8 @@
+.venv/
+.tools/
+models/
+__pycache__/
+*.pyc
+*.pyo
+*.log
+hmr_fbt_settings.json

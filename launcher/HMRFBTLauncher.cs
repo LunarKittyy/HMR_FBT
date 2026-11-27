@@ -1,0 +1,222 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+namespace HMRFBTLauncher
+{
+    internal static class Program
+    {
+        private const string UvZipUrl =
+            "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip";
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool AllocConsole();
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool FreeConsole();
+
+        [STAThread]
+        private static int Main()
+        {
+            string baseDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd(
+                Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            Directory.SetCurrentDirectory(baseDir);
+
+            string venvDir = Path.Combine(baseDir, ".venv");
+            string pythonExe = Path.Combine(venvDir, "Scripts", "python.exe");
+            string pythonwExe = Path.Combine(venvDir, "Scripts", "pythonw.exe");
+            string readyMarker = Path.Combine(venvDir, ".hmr_fbt_ready");
+            string guiScript = Path.Combine(baseDir, "hmr_fbt_gui.py");
+
+            if (!File.Exists(guiScript))
+            {
+                MessageBox.Show(
+                    "Could not find hmr_fbt_gui.py in:\n" + baseDir,
+                    "HMR_FBT",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+                return 1;
+            }
+
+            bool needsSetup = !File.Exists(pythonwExe) || !File.Exists(readyMarker);
+            if (needsSetup)
+            {
+                AllocConsole();
+                Console.Title = "HMR_FBT — First-Time Setup";
+                try
+                {
+                    RunSetup(baseDir, venvDir, pythonExe);
+                    File.WriteAllText(readyMarker, DateTime.UtcNow.ToString("o"));
+                    Console.WriteLine();
+                    Console.WriteLine("Setup complete. Launching HMR_FBT...");
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine();
+                    Console.WriteLine("Setup failed: " + ex.Message);
+                    Console.WriteLine("Press any key to exit...");
+                    try { Console.ReadKey(true); } catch { }
+                    return 1;
+                }
+                finally
+                {
+                    FreeConsole();
+                }
+            }
+
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = pythonwExe,
+                    Arguments = "\"" + guiScript + "\"",
+                    WorkingDirectory = baseDir,
+                    UseShellExecute = false
+                };
+                Process.Start(psi);
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(
+                    "Failed to launch HMR_FBT:\n" + ex.Message,
+                    "HMR_FBT",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+                return 1;
+            }
+        }
+
+        private static void RunSetup(string baseDir, string venvDir, string pythonExe)
+        {
+            Console.WriteLine("HMR_FBT First-Time Setup");
+            Console.WriteLine("========================");
+            Console.WriteLine();
+
+            string uvExe = EnsureUv(baseDir);
+
+            if (!File.Exists(pythonExe))
+            {
+                Console.WriteLine("[1/3] Creating Python 3.12 virtual environment...");
+                RunCommand(uvExe, "venv \"" + venvDir + "\" --python 3.12", baseDir);
+            }
+            else
+            {
+                Console.WriteLine("[1/3] Virtual environment found.");
+            }
+
+            Console.WriteLine("[2/3] Installing PyTorch (CUDA 12.6)...");
+            RunCommand(
+                uvExe,
+                "pip install --python \"" + pythonExe + "\" torch torchvision --index-url https://download.pytorch.org/whl/cu126",
+                baseDir);
+
+            string reqFile = Path.Combine(baseDir, "requirements.txt");
+            if (!File.Exists(reqFile))
+            {
+                throw new FileNotFoundException("requirements.txt not found", reqFile);
+            }
+
+            Console.WriteLine("[3/3] Installing HMR_FBT dependencies...");
+            RunCommand(
+                uvExe,
+                "pip install --python \"" + pythonExe + "\" -r \"" + reqFile + "\"",
+                baseDir);
+        }
+
+        private static string EnsureUv(string baseDir)
+        {
+            string toolsDir = Path.Combine(baseDir, ".tools");
+            string localUv = Path.Combine(toolsDir, "uv.exe");
+            if (File.Exists(localUv))
+            {
+                return localUv;
+            }
+
+            string pathUv = FindOnPath("uv.exe");
+            if (pathUv != null)
+            {
+                return pathUv;
+            }
+
+            Console.WriteLine("[0/3] Downloading uv package manager...");
+            Directory.CreateDirectory(toolsDir);
+            string zipPath = Path.Combine(toolsDir, "uv.zip");
+
+            ServicePointManager.SecurityProtocol =
+                SecurityProtocolType.Tls12 | (SecurityProtocolType)3072;
+
+            using (var wc = new WebClient())
+            {
+                wc.Headers.Add("User-Agent", "HMR_FBT-Launcher");
+                wc.DownloadFile(UvZipUrl, zipPath);
+            }
+
+            using (ZipArchive archive = ZipFile.OpenRead(zipPath))
+            {
+                foreach (ZipArchiveEntry entry in archive.Entries)
+                {
+                    if (entry.Name.Equals("uv.exe", StringComparison.OrdinalIgnoreCase))
+                    {
+                        entry.ExtractToFile(localUv, true);
+                        break;
+                    }
+                }
+            }
+
+            try { File.Delete(zipPath); } catch { }
+
+            if (!File.Exists(localUv))
+            {
+                throw new InvalidOperationException("Failed to extract uv.exe from archive.");
+            }
+
+            return localUv;
+        }
+
+        private static string FindOnPath(string exeName)
+        {
+            string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+            foreach (string dir in pathEnv.Split(Path.PathSeparator))
+            {
+                if (string.IsNullOrWhiteSpace(dir)) continue;
+                try
+                {
+                    string candidate = Path.Combine(dir.Trim(), exeName);
+                    if (File.Exists(candidate)) return candidate;
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        private static void RunCommand(string fileName, string arguments, string workingDir)
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = fileName,
+                Arguments = arguments,
+                WorkingDirectory = workingDir,
+                UseShellExecute = false
+            };
+
+            using (Process proc = Process.Start(psi))
+            {
+                if (proc == null)
+                {
+                    throw new InvalidOperationException("Could not start " + fileName);
+                }
+                proc.WaitForExit();
+                if (proc.ExitCode != 0)
+                {
+                    throw new InvalidOperationException(
+                        string.Format("Command failed (exit code {0}): {1} {2}", proc.ExitCode, fileName, arguments));
+                }
+            }
+        }
+    }
+}

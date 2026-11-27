@@ -1,0 +1,50 @@
+HMR_FBT Non-Commercial License
+
+Copyright (c) 2026 HMR_FBT Contributors. All rights reserved.
+
+This license applies to the original HMR_FBT software, launcher, GUI, and
+VRChat OSC integration files in this repository (excluding third-party
+components in `InstantHMR/`, which are licensed separately under Apache 2.0
+and the SAM License).
+
+1. Grant of License (Non-Commercial Use)
+   Permission is hereby granted, free of charge, to any individual to download,
+   run, and use this software for personal, non-commercial purposes (including
+   personal VRChat full-body tracking), subject to the restrictions below.
+
+2. Restrictions on Commercial Use
+   You may NOT use, reproduce, distribute, or create derivative works of this
+   software for any Commercial Purpose without prior written permission or a
+   separate commercial license from the copyright holder.
+
+   "Commercial Purpose" includes, but is not limited to:
+   a) Selling, licensing, renting, or bundling the software (or any modified
+      version of it) for money or other compensation;
+   b) Using the software as part of a paid service, commercial product, or
+      business operation;
+   c) Featuring, demonstrating, or using the software in monetized media
+      content (including, without limitation, ad-monetized or sponsored
+      YouTube, Twitch, TikTok, or other video/streaming content) without
+      obtaining prior written permission.
+
+3. Attribution & Modification
+   Any permitted redistribution must retain this copyright notice and license
+   text. If you distribute modified versions for non-commercial use, you must
+   clearly state that the files were modified.
+
+4. Third-Party Components
+   - `InstantHMR/` source code is licensed under the Apache License, Version 2.0
+     (see `InstantHMR/LICENSE`).
+   - InstantHMR model weights (`nano`, `tiny`, `small`, `medium`,
+     `medium-commercial`) are governed by Meta's SAM License (see
+     `InstantHMR/LICENSE-SAM`). The `nano`, `tiny`, `small`, and `medium`
+     weights are strictly non-commercial.
+   - RF-DETR is licensed under the Apache License, Version 2.0.
+
+5. Disclaimer of Warranty
+   THIS SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER
+   LIABILITY ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE
+   OR OTHER DEALINGS IN THE SOFTWARE.

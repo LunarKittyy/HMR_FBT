@@ -1,0 +1,1618 @@
+#!/usr/bin/env python3
+"""HMR_FBT — Live full-body tracking GUI and VRChat OSC streamer powered by InstantHMR."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import threading
+import time
+import tkinter as tk
+from pathlib import Path
+from tkinter import ttk
+
+ROOT_DIR = Path(__file__).resolve().parent
+MODELS_DIR = ROOT_DIR / "models"
+REPO_DIR = ROOT_DIR / "InstantHMR"
+
+os.environ.setdefault("RF_HOME", str(MODELS_DIR / "rfdetr"))
+os.environ.setdefault("HF_HOME", str(MODELS_DIR / "hf_cache"))
+os.environ.setdefault("TORCH_HOME", str(MODELS_DIR / "torch"))
+
+if str(REPO_DIR) not in sys.path:
+    sys.path.insert(0, str(REPO_DIR))
+
+import cv2
+import numpy as np
+
+from instanthmr.skeleton import NUM_JOINTS, SKELETON_EDGES
+
+MODELS = ["nano", "tiny", "small", "medium", "medium-commercial"]
+DETECTORS = ["nano", "small", "medium", "base", "large"]
+DEVICES = ["tensorrt", "cuda", "cpu"]
+POSE_FILTERS = ["none", "one-euro", "alpha-beta"]
+
+BODY_EDGES = [
+    (69, 5), (69, 6), (5, 9), (6, 10), (9, 10), (5, 7), (7, 62),
+    (6, 8), (8, 41), (9, 11), (11, 13), (13, 17), (10, 12), (12, 14), (14, 20),
+    (0, 69), (0, 5), (0, 6), (0, 3), (0, 4),
+]
+BODY_JOINTS = list(range(21)) + [41, 62] + list(range(63, 70))
+FULL_EDGES = SKELETON_EDGES
+FULL_JOINTS = list(range(NUM_JOINTS))
+
+TRACKER_KEYS = (
+    "head", "chest", "hips",
+    "left_elbow", "right_elbow",
+    "left_knee", "right_knee",
+    "left_foot", "right_foot",
+)
+
+BG = "#141416"
+SURFACE = "#1c1c1f"
+INPUT_BG = "#252529"
+BORDER = "#2e2e34"
+TEXT = "#f0f0f2"
+MUTED = "#94949e"
+ACCENT = "#3b82f6"
+ACCENT_HOVER = "#2563eb"
+GREEN = "#16a34a"
+GREEN_HOVER = "#15803d"
+RED = "#dc2626"
+RED_HOVER = "#b91c1c"
+AMBER = "#d97706"
+VIEWPORT_BG = "#0d0d0f"
+
+
+class _Tooltip:
+    """Lightweight hover tooltip for Tkinter widgets."""
+
+    def __init__(self, widget: tk.Widget, text: str, delay_ms: int = 350):
+        self.widget = widget
+        self.text = text
+        self.delay_ms = delay_ms
+        self._after_id: str | None = None
+        self._win: tk.Toplevel | None = None
+
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress>", self._hide, add="+")
+        widget.bind("<MouseWheel>", self._hide, add="+")
+        widget.bind("<Destroy>", self._hide, add="+")
+
+    def _schedule(self, _event=None) -> None:
+        self._cancel()
+        self._after_id = self.widget.after(self.delay_ms, self._show)
+
+    def _cancel(self) -> None:
+        if self._after_id is not None:
+            try:
+                self.widget.after_cancel(self._after_id)
+            except Exception:
+                pass
+            self._after_id = None
+
+    def _show(self) -> None:
+        self._after_id = None
+        if self._win is not None or not self.widget.winfo_exists():
+            return
+        x = self.widget.winfo_pointerx() + 14
+        y = self.widget.winfo_pointery() + 18
+
+        win = tk.Toplevel(self.widget)
+        win.wm_overrideredirect(True)
+        win.wm_attributes("-topmost", True)
+        frame = tk.Frame(win, bg="#18181b", highlightbackground="#3f3f46", highlightthickness=1)
+        frame.pack()
+        tk.Label(
+            frame, text=self.text, bg="#18181b", fg=TEXT,
+            font=("Segoe UI", 8), justify="left", wraplength=260, padx=8, pady=5,
+        ).pack()
+
+        win.update_idletasks()
+        sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+        ww, wh = win.winfo_reqwidth(), win.winfo_reqheight()
+        if x + ww > sw - 8:
+            x = max(8, self.widget.winfo_pointerx() - ww - 10)
+        if y + wh > sh - 8:
+            y = max(8, self.widget.winfo_pointery() - wh - 10)
+        win.wm_geometry(f"+{x}+{y}")
+        self._win = win
+
+    def _hide(self, _event=None) -> None:
+        self._cancel()
+        if self._win is not None:
+            try:
+                self._win.destroy()
+            except Exception:
+                pass
+            self._win = None
+
+
+def attach_tooltip(widgets: tk.Widget | tuple[tk.Widget, ...], text: str | None) -> None:
+    if not text:
+        return
+    if not isinstance(widgets, tuple):
+        widgets = (widgets,)
+    for w in widgets:
+        _Tooltip(w, text)
+
+
+class _TabForm:
+    """Auto-incrementing grid helper for clean, consistent form rows."""
+
+    def __init__(self, parent: tk.Frame):
+        self.parent = parent
+        self.row = 0
+
+    def section(self, title: str) -> None:
+        pad_top = 12 if self.row == 0 else 18
+        tk.Label(
+            self.parent, text=title.upper(), bg=SURFACE, fg=MUTED,
+            font=("Segoe UI", 8, "bold"), anchor="w",
+        ).grid(row=self.row, column=0, sticky="w", padx=14, pady=(pad_top, 4))
+        self.row += 1
+        tk.Frame(self.parent, bg=BORDER, height=1).grid(
+            row=self.row, column=0, sticky="ew", padx=14, pady=(0, 6)
+        )
+        self.row += 1
+
+    def combo(self, label: str, var: tk.Variable, values: list, tip: str | None = None) -> None:
+        lbl = tk.Label(
+            self.parent, text=label, bg=SURFACE, fg=TEXT,
+            font=("Segoe UI", 9), anchor="w",
+        )
+        lbl.grid(row=self.row, column=0, sticky="w", padx=14, pady=(6, 2))
+        self.row += 1
+        cb = ttk.Combobox(
+            self.parent, textvariable=var, values=values, state="readonly",
+            style="App.TCombobox", font=("Segoe UI", 9),
+        )
+        cb.grid(row=self.row, column=0, sticky="ew", padx=14, pady=(0, 4))
+        self.row += 1
+        attach_tooltip((lbl, cb), tip)
+
+    def spinbox(self, label: str, var: tk.Variable, from_: float, to: float,
+                increment: float, tip: str | None = None) -> None:
+        lbl = tk.Label(
+            self.parent, text=label, bg=SURFACE, fg=TEXT,
+            font=("Segoe UI", 9), anchor="w",
+        )
+        lbl.grid(row=self.row, column=0, sticky="w", padx=14, pady=(6, 2))
+        self.row += 1
+        sp = ttk.Spinbox(
+            self.parent, textvariable=var, from_=from_, to=to, increment=increment,
+            style="App.TSpinbox", font=("Segoe UI", 9),
+        )
+        sp.grid(row=self.row, column=0, sticky="ew", padx=14, pady=(0, 4))
+        self.row += 1
+        attach_tooltip((lbl, sp), tip)
+
+    def entry(self, label: str, var: tk.StringVar, tip: str | None = None) -> None:
+        lbl = tk.Label(
+            self.parent, text=label, bg=SURFACE, fg=TEXT,
+            font=("Segoe UI", 9), anchor="w",
+        )
+        lbl.grid(row=self.row, column=0, sticky="w", padx=14, pady=(6, 2))
+        self.row += 1
+        ent = tk.Entry(
+            self.parent, textvariable=var, bg=INPUT_BG, fg=TEXT, insertbackground=TEXT,
+            font=("Segoe UI", 9), relief="flat", highlightbackground=BORDER, highlightthickness=1,
+        )
+        ent.grid(row=self.row, column=0, sticky="ew", padx=14, pady=(0, 4), ipady=4)
+        self.row += 1
+        attach_tooltip((lbl, ent), tip)
+
+    def slider(self, label: str, var: tk.Variable, from_: float, to: float,
+               resolution: float, unit: str = "", fmt: str = "{:.2f}", tip: str | None = None) -> None:
+        hdr = tk.Frame(self.parent, bg=SURFACE)
+        hdr.grid(row=self.row, column=0, sticky="ew", padx=14, pady=(6, 1))
+        hdr.columnconfigure(0, weight=1)
+        lbl = tk.Label(hdr, text=label, bg=SURFACE, fg=TEXT, font=("Segoe UI", 9), anchor="w")
+        lbl.grid(row=0, column=0, sticky="w")
+        val_lbl = tk.Label(hdr, text="", bg=SURFACE, fg=MUTED, font=("Consolas", 9), anchor="e")
+        val_lbl.grid(row=0, column=1, sticky="e")
+        self.row += 1
+
+        def _sync_label(*_):
+            try:
+                v = float(var.get())
+                txt = fmt.format(v) if isinstance(var, tk.DoubleVar) else str(int(round(v)))
+                val_lbl.config(text=f"{txt}{(' ' + unit) if unit else ''}")
+            except Exception:
+                pass
+
+        var.trace_add("write", _sync_label)
+        _sync_label()
+
+        sc = tk.Scale(
+            self.parent, variable=var, from_=from_, to=to, resolution=resolution,
+            orient="horizontal", showvalue=False, bg=SURFACE, fg=TEXT,
+            troughcolor=INPUT_BG, activebackground=ACCENT, highlightthickness=0, bd=0,
+            sliderlength=14, width=10,
+        )
+        sc.grid(row=self.row, column=0, sticky="ew", padx=14, pady=(0, 4))
+        self.row += 1
+        attach_tooltip((hdr, lbl, val_lbl, sc), tip)
+
+    def check(self, text: str, var: tk.BooleanVar, tip: str | None = None) -> None:
+        chk = tk.Checkbutton(
+            self.parent, text=text, variable=var, bg=SURFACE, fg=TEXT,
+            selectcolor=INPUT_BG, activebackground=SURFACE, activeforeground=TEXT,
+            font=("Segoe UI", 9), cursor="hand2", anchor="w",
+        )
+        chk.grid(row=self.row, column=0, sticky="w", padx=12, pady=2)
+        self.row += 1
+        attach_tooltip(chk, tip)
+
+    def button(self, text: str, command, fg: str = TEXT, bg: str = INPUT_BG,
+               pady: int = 6, tip: str | None = None) -> tk.Button:
+        btn = tk.Button(
+            self.parent, text=text, command=command, bg=bg, fg=fg,
+            activebackground=BORDER, activeforeground=TEXT, relief="flat",
+            font=("Segoe UI", 9), cursor="hand2", padx=10, pady=pady,
+            highlightthickness=1, highlightbackground=BORDER,
+        )
+        btn.grid(row=self.row, column=0, sticky="ew", padx=14, pady=3)
+        self.row += 1
+        attach_tooltip(btn, tip)
+        return btn
+
+
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("HMR_FBT")
+        self.geometry("1280x820")
+        self.minsize(1060, 680)
+        self.configure(bg=BG)
+
+        self.process = None
+        self._starting = False
+        self._failed = False
+        self.stop_event = threading.Event()
+        self._photo = None
+        self._photo_size = None
+        self._fps_ts: list[float] = []
+        self._stats = {"det_ms": 0.0, "hmr_ms": 0.0, "persons": 0, "fps": 0.0}
+        self._last_3d_result = None
+        self._last_vrc_trackers = None
+        self._last_raw_joints = None
+        self._calib_frames: list[np.ndarray] = []
+        self._calibrating = False
+        self._calib_mode = "stand"
+        self._osc_streamer = None
+        self._cached_hmr = None
+        self._cached_hmr_key = None
+        self._cached_detector = None
+        self._cached_det_key = None
+        self._smoother = None
+        self._ui_lock = threading.Lock()
+        self._pending_ui = None
+        self._ui_scheduled = False
+        self._pipeline_lock = threading.Lock()
+        self._reload_after_id = None
+        self._reloading_models = False
+        self._camera_dirty = threading.Event()
+
+        self._build_ui()
+        self._default_settings = self._snapshot_settings()
+        self._load_settings()
+        self._bind_realtime_settings()
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    # ---------------- UI ----------------
+    def _configure_styles(self) -> None:
+        style = ttk.Style(self)
+        style.theme_use("clam")
+        style.configure(
+            "App.TCombobox", fieldbackground=INPUT_BG, background=INPUT_BG,
+            foreground=TEXT, arrowcolor=MUTED, bordercolor=BORDER,
+            lightcolor=BORDER, darkcolor=BORDER, padding=5,
+        )
+        style.map(
+            "App.TCombobox",
+            fieldbackground=[("readonly", INPUT_BG)],
+            foreground=[("readonly", TEXT)],
+            bordercolor=[("focus", ACCENT)],
+        )
+        style.configure(
+            "App.TSpinbox", fieldbackground=INPUT_BG, background=INPUT_BG,
+            foreground=TEXT, bordercolor=BORDER, arrowcolor=MUTED, arrowsize=12, padding=4,
+        )
+        style.configure("App.TNotebook", background=BG, borderwidth=0, tabmargins=(0, 0, 0, 0))
+        style.configure(
+            "App.TNotebook.Tab", background=SURFACE, foreground=MUTED,
+            padding=(12, 7), font=("Segoe UI", 9, "bold"), borderwidth=0,
+        )
+        style.map(
+            "App.TNotebook.Tab",
+            background=[("selected", INPUT_BG)],
+            foreground=[("selected", TEXT)],
+        )
+        style.configure(
+            "Vertical.TScrollbar", background=SURFACE, troughcolor=BG,
+            bordercolor=BG, arrowcolor=MUTED, relief="flat",
+        )
+
+    def _build_ui(self) -> None:
+        self._configure_styles()
+
+        # Header
+        header = tk.Frame(self, bg=BG)
+        header.grid(row=0, column=0, sticky="ew", padx=18, pady=(14, 10))
+        header.columnconfigure(1, weight=1)
+
+        title_box = tk.Frame(header, bg=BG)
+        title_box.grid(row=0, column=0, sticky="w")
+        tk.Label(title_box, text="HMR_FBT", bg=BG, fg=TEXT, font=("Segoe UI Semibold", 17)).pack(side="left")
+        tk.Label(title_box, text="VRChat Full-Body Tracking · InstantHMR", bg=BG, fg=MUTED, font=("Segoe UI", 10)).pack(
+            side="left", padx=(10, 0), pady=(4, 0)
+        )
+
+        right_hdr = tk.Frame(header, bg=BG)
+        right_hdr.grid(row=0, column=1, sticky="e")
+        self.stats_label = tk.Label(right_hdr, text="", bg=BG, fg=MUTED, font=("Consolas", 9))
+        self.stats_label.pack(side="left", padx=(0, 14))
+        self.state_badge = tk.Label(
+            right_hdr, text="IDLE", bg=INPUT_BG, fg=MUTED,
+            font=("Segoe UI", 8, "bold"), padx=10, pady=4,
+            highlightthickness=1, highlightbackground=BORDER,
+        )
+        self.state_badge.pack(side="left")
+
+        # Main body
+        body = tk.Frame(self, bg=BG)
+        body.grid(row=1, column=0, sticky="nsew", padx=18, pady=(0, 10))
+
+        sidebar_wrap = tk.Frame(body, bg=BG, width=332)
+        sidebar_wrap.pack(side="left", fill="y")
+        sidebar_wrap.pack_propagate(False)
+
+        sash = tk.Frame(body, bg=BG, width=8, cursor="sb_h_double_arrow")
+        sash.pack(side="left", fill="y")
+        sash.pack_propagate(False)
+
+        right = tk.Frame(body, bg=BG)
+        right.pack(side="left", fill="both", expand=True)
+
+        nb = ttk.Notebook(sidebar_wrap, style="App.TNotebook")
+        nb.pack(fill="both", expand=True)
+
+        def _make_tab(title: str):
+            outer = tk.Frame(nb, bg=BG)
+            nb.add(outer, text=title)
+            cv = tk.Canvas(outer, bg=SURFACE, highlightthickness=1, highlightbackground=BORDER)
+            sb = ttk.Scrollbar(outer, orient="vertical", command=cv.yview)
+            inner = tk.Frame(cv, bg=SURFACE)
+            win = cv.create_window((0, 0), window=inner, anchor="nw")
+            cv.configure(yscrollcommand=sb.set)
+            cv.pack(side="left", fill="both", expand=True)
+            sb.pack(side="right", fill="y")
+            cv.bind("<Configure>", lambda e, c=cv, w=win: c.itemconfigure(w, width=e.width))
+            inner.bind("<Configure>", lambda e, c=cv: c.configure(scrollregion=c.bbox("all")))
+            for widget in (cv, inner):
+                widget.bind("<MouseWheel>", lambda e, c=cv: c.yview_scroll(int(-e.delta / 120), "units"))
+            inner.columnconfigure(0, weight=1)
+            return inner, cv
+
+        tab_track, c_track = _make_tab("Tracking")
+        tab_cal, c_cal = _make_tab("Calibrate")
+        tab_off, c_off = _make_tab("Offsets")
+        tab_adv, c_adv = _make_tab("Advanced")
+
+        self._build_tracking_tab(tab_track)
+        self._build_calibrate_tab(tab_cal)
+        self._build_offsets_tab(tab_off)
+        self._build_advanced_tab(tab_adv)
+        for cv in (c_track, c_cal, c_off, c_adv):
+            cv.configure(scrollregion=cv.bbox("all"))
+
+        def _sash_start(e):
+            sash.grab_set()
+            sash.bind("<B1-Motion>", _sash_move)
+
+        def _sash_move(e):
+            body_w = max(body.winfo_width(), 1)
+            new_w = max(250, min(int(e.x_root - body.winfo_rootx()), int(body_w * 0.50), 520))
+            sidebar_wrap.configure(width=new_w)
+
+        def _sash_end(e):
+            sash.grab_release()
+            sash.unbind("<B1-Motion>")
+
+        sash.bind("<ButtonPress-1>", _sash_start)
+        sash.bind("<ButtonRelease-1>", _sash_end)
+
+        # Right viewports
+        preview_card = tk.Frame(right, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
+        preview_card.pack(side="top", fill="x")
+        preview_card.pack_propagate(False)
+        tk.Label(
+            preview_card, text="CAMERA FEED", bg=SURFACE, fg=MUTED,
+            font=("Segoe UI", 8, "bold"), anchor="w",
+        ).pack(side="top", fill="x", padx=12, pady=(8, 4))
+        self.preview_label = tk.Label(
+            preview_card, bg=VIEWPORT_BG, text="Camera preview",
+            fg=MUTED, font=("Segoe UI", 11),
+        )
+        self.preview_label.pack(side="top", fill="both", expand=True, padx=8, pady=(0, 8))
+
+        sash_h = tk.Frame(right, bg=BG, height=8, cursor="sb_v_double_arrow")
+        sash_h.pack(side="top", fill="x")
+        sash_h.pack_propagate(False)
+
+        p3d_card = tk.Frame(right, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
+        p3d_card.pack(side="top", fill="both", expand=True)
+        tk.Label(
+            p3d_card, text="3D SKELETON", bg=SURFACE, fg=MUTED,
+            font=("Segoe UI", 8, "bold"), anchor="w",
+        ).pack(side="top", fill="x", padx=12, pady=(8, 4))
+        self.p3d_canvas = tk.Canvas(p3d_card, bg=VIEWPORT_BG, highlightthickness=0)
+        self.p3d_canvas.pack(side="top", fill="both", expand=True, padx=8, pady=(0, 8))
+        self.p3d_canvas.bind("<Configure>", lambda e: self._on_3d_resize())
+
+        def _sash_h_start(e):
+            sash_h.grab_set()
+            sash_h.bind("<B1-Motion>", _sash_h_move)
+
+        def _sash_h_move(e):
+            h = max(right.winfo_height(), 1)
+            new_h = max(160, min(int(e.y_root - right.winfo_rooty()), h - 160))
+            preview_card.configure(height=new_h)
+
+        def _sash_h_end(e):
+            sash_h.grab_release()
+            sash_h.unbind("<B1-Motion>")
+
+        sash_h.bind("<ButtonPress-1>", _sash_h_start)
+        sash_h.bind("<ButtonRelease-1>", _sash_h_end)
+
+        def _fit_preview_height():
+            h = right.winfo_height()
+            if h < 200:
+                self.after(50, _fit_preview_height)
+                return
+            preview_card.configure(height=int(h * 0.58))
+            self._draw_3d_empty()
+
+        self.after(60, _fit_preview_height)
+
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(1, weight=1)
+
+        # Action bar
+        actions = tk.Frame(self, bg=BG)
+        actions.grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 8))
+        actions.columnconfigure(0, weight=1)
+        actions.columnconfigure(1, weight=1)
+
+        self.start_btn = tk.Button(
+            actions, text="Start Tracking", command=self.start,
+            bg=GREEN, fg="#ffffff", activebackground=GREEN_HOVER, activeforeground="#ffffff",
+            font=("Segoe UI Semibold", 10), relief="flat", padx=18, pady=9, cursor="hand2",
+        )
+        self.start_btn.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        attach_tooltip(self.start_btn, "Start the camera capture, InstantHMR pose pipeline, and OSC output.")
+
+        self.stop_btn = tk.Button(
+            actions, text="Stop", command=self.stop,
+            bg=INPUT_BG, fg=MUTED, activebackground=RED_HOVER, activeforeground="#ffffff",
+            font=("Segoe UI Semibold", 10), relief="flat", padx=18, pady=9, cursor="hand2",
+            state="disabled",
+        )
+        self.stop_btn.grid(row=0, column=1, sticky="ew", padx=(6, 12))
+        attach_tooltip(self.stop_btn, "Stop tracking and release the camera.")
+
+        save_btn = tk.Button(
+            actions, text="Save Settings", command=self._save_settings,
+            bg=INPUT_BG, fg=TEXT, activebackground=BORDER, activeforeground=TEXT,
+            font=("Segoe UI", 9), relief="flat", padx=14, pady=9, cursor="hand2",
+            highlightthickness=1, highlightbackground=BORDER,
+        )
+        save_btn.grid(row=0, column=2, sticky="ns", padx=(0, 6))
+        attach_tooltip(save_btn, "Save all current settings and calibration values to hmr_fbt_settings.json.")
+
+        reset_btn = tk.Button(
+            actions, text="Reset Defaults", command=self._reset_settings,
+            bg=INPUT_BG, fg=MUTED, activebackground=BORDER, activeforeground=TEXT,
+            font=("Segoe UI", 9), relief="flat", padx=14, pady=9, cursor="hand2",
+            highlightthickness=1, highlightbackground=BORDER,
+        )
+        reset_btn.grid(row=0, column=3, sticky="ns")
+        attach_tooltip(reset_btn, "Restore all settings and calibration offsets to factory defaults.")
+
+        # Status bar
+        self.status = tk.StringVar(value="Ready")
+        status_bar = tk.Frame(self, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
+        status_bar.grid(row=3, column=0, sticky="ew")
+        tk.Label(
+            status_bar, textvariable=self.status, bg=SURFACE, fg=MUTED,
+            font=("Segoe UI", 9), anchor="w",
+        ).pack(side="left", padx=18, pady=6)
+
+    def _build_tracking_tab(self, parent: tk.Frame) -> None:
+        f = _TabForm(parent)
+
+        f.section("Model")
+        self.model = tk.StringVar(value="medium")
+        f.combo(
+            "Pose model", self.model, MODELS,
+            tip="InstantHMR backbone size. Larger models (medium) are more accurate; smaller ones (nano/tiny) run faster.",
+        )
+        self.fit = tk.IntVar(value=2)
+        f.combo(
+            "Kinematic fit crops", self.fit, [0, 1, 2],
+            tip="Refines the 3D pose with an analytical kinematic fit. 2 crops gives the best accuracy; 0 disables the fit for maximum speed.",
+        )
+        self.device = tk.StringVar(value="tensorrt")
+        f.combo(
+            "Inference backend", self.device, DEVICES,
+            tip="Hardware backend for InstantHMR. TensorRT is fastest on NVIDIA GPUs (builds a cache on first run); CUDA is a fast fallback; CPU runs without a GPU.",
+        )
+
+        f.section("Detector")
+        self.detector = tk.StringVar(value="nano")
+        f.combo(
+            "RF-DETR variant", self.detector, DETECTORS,
+            tip="Person detector model size. Nano is fastest and usually sufficient for single-person webcam tracking.",
+        )
+        self.max_persons = tk.IntVar(value=1)
+        f.spinbox(
+            "Max persons", self.max_persons, 1, 8, 1,
+            tip="Maximum number of people tracked per frame. Keep at 1 for solo VRChat FBT.",
+        )
+        self.det_stride = tk.IntVar(value=0)
+        f.spinbox(
+            "Detector stride (0 = lock-on)", self.det_stride, 0, 60, 1,
+            tip="How often (in frames) to re-run the person detector. 0 locks onto the detected person using keypoints until lost.",
+        )
+        self.det_conf = tk.DoubleVar(value=0.5)
+        f.spinbox(
+            "Confidence threshold", self.det_conf, 0.1, 0.95, 0.05,
+            tip="Minimum confidence required to accept a person detection. Lower this if tracking drops in dim lighting.",
+        )
+
+        f.section("Camera & Filtering")
+        self.camera = tk.IntVar(value=0)
+        f.spinbox(
+            "Camera index", self.camera, 0, 9, 1,
+            tip="Webcam device index (0 is usually your primary webcam). Changes take effect immediately.",
+        )
+        self.focal = tk.StringVar(value="")
+        f.entry(
+            "Focal length (px, optional)", self.focal,
+            tip="Camera focal length in pixels for more accurate depth estimation. Leave blank to auto-estimate from frame size.",
+        )
+        self.pose_filter = tk.StringVar(value="one-euro")
+        f.combo(
+            "Pose filter", self.pose_filter, POSE_FILTERS,
+            tip="Temporal smoothing filter applied to joint angles and translation. One-Euro adapts to movement speed; Alpha-Beta uses constant velocity.",
+        )
+        self.pose_filter_strength = tk.DoubleVar(value=0.1)
+        f.slider(
+            "Filter strength", self.pose_filter_strength, 0.0, 1.0, 0.05,
+            tip="Smoothing intensity. Higher values reduce jitter but add slight motion lag; 0 disables filtering.",
+        )
+        self.vrc_deadzone_cm = tk.DoubleVar(value=0.8)
+        f.slider(
+            "Tracker deadzone", self.vrc_deadzone_cm, 0.0, 5.0, 0.2, unit="cm", fmt="{:.1f}",
+            tip="Ignores tiny tracker movements smaller than this radius (in cm) to keep limbs still while standing idle.",
+        )
+
+        f.section("Preview Overlays")
+        self.mirror = tk.BooleanVar(value=True)
+        f.check(
+            "Mirror camera feed", self.mirror,
+            tip="Flips the camera image horizontally like a mirror before inference.",
+        )
+        self.ovl_skeleton = tk.BooleanVar(value=True)
+        f.check(
+            "2D skeleton overlay", self.ovl_skeleton,
+            tip="Draws the detected 2D joints and bones on the camera preview.",
+        )
+        self.ovl_boxes = tk.BooleanVar(value=True)
+        f.check(
+            "Detection bounding boxes", self.ovl_boxes,
+            tip="Draws person bounding boxes and confidence scores on the camera preview.",
+        )
+        self.ovl_timings = tk.BooleanVar(value=True)
+        f.check(
+            "Latency overlay", self.ovl_timings,
+            tip="Displays detector, InstantHMR, and total frame timings in the top-left corner of the camera feed.",
+        )
+
+    def _build_calibrate_tab(self, parent: tk.Frame) -> None:
+        f = _TabForm(parent)
+
+        f.section("VRChat OSC")
+        self.vrc_osc_enabled = tk.BooleanVar(value=True)
+        f.check(
+            "Stream OSC to 127.0.0.1:9000", self.vrc_osc_enabled,
+            tip="Sends tracker positions and rotations to VRChat via UDP OSC on port 9000.",
+        )
+
+        f.section("Calibration")
+        self.vrc_real_height = tk.StringVar(value="")
+        f.entry(
+            "Real height (m, optional)", self.vrc_real_height,
+            tip="Your real-world standing height in meters (e.g. 1.75). Used during calibration to automatically compute body scale.",
+        )
+        f.button(
+            "Calibrate Tilt, Scale & Depth (Stand Straight)",
+            lambda: self._start_calibration("stand"), fg="#ffffff", bg=ACCENT,
+            tip="Stand straight facing the camera for 15 frames to automatically level camera pitch/roll, depth offset, and body scale.",
+        )
+        f.button(
+            "Calibrate Leg Scale (Touch Toes)",
+            lambda: self._start_calibration("toes"),
+            tip="Bend down and touch your hands to your feet for 15 frames to match your leg length to your avatar.",
+        )
+        f.button(
+            "Use Kinect v2 1080p Focal (1081.4 px)",
+            lambda: self.focal.set("1081.37"),
+            tip="Sets the focal length field to the known Kinect v2 1080p color camera value (1081.37 px).",
+        )
+
+        f.section("Alignment")
+        self.vrc_pitch = tk.DoubleVar(value=0.0)
+        f.slider(
+            "Camera pitch", self.vrc_pitch, -45.0, 45.0, 0.5, unit="deg", fmt="{:.1f}",
+            tip="Compensates for upward or downward tilt of your webcam.",
+        )
+        self.vrc_roll = tk.DoubleVar(value=0.0)
+        f.slider(
+            "Camera roll", self.vrc_roll, -45.0, 45.0, 0.5, unit="deg", fmt="{:.1f}",
+            tip="Compensates for sideways tilt of your webcam.",
+        )
+        self.vrc_yaw = tk.DoubleVar(value=0.0)
+        f.slider(
+            "Camera yaw", self.vrc_yaw, -180.0, 180.0, 1.0, unit="deg", fmt="{:.0f}",
+            tip="Rotates your tracking playspace horizontally to match your VR playspace facing direction.",
+        )
+        self.vrc_scale = tk.DoubleVar(value=1.0)
+        f.slider(
+            "Body scale", self.vrc_scale, 0.5, 1.5, 0.02,
+            tip="Global multiplier for all tracker positions relative to the origin.",
+        )
+        self.vrc_leg_scale = tk.DoubleVar(value=1.0)
+        f.slider(
+            "Leg scale", self.vrc_leg_scale, 0.7, 1.4, 0.02,
+            tip="Scales knee and foot distances from the hips to match avatar leg proportions.",
+        )
+        self.vrc_knee_straighten = tk.DoubleVar(value=0.0)
+        f.slider(
+            "Straight-leg assist", self.vrc_knee_straighten, 0.0, 1.0, 0.05,
+            tip="Pulls knee trackers toward the hip-ankle line when legs are nearly straight to prevent false knee bending.",
+        )
+        self.vrc_off_x = tk.DoubleVar(value=0.0)
+        f.slider(
+            "Global offset X (right)", self.vrc_off_x, -2.0, 2.0, 0.02, unit="m",
+            tip="Shifts all trackers left or right in VRChat space (meters).",
+        )
+        self.vrc_off_y = tk.DoubleVar(value=0.0)
+        f.slider(
+            "Global offset Y (up)", self.vrc_off_y, -2.0, 2.0, 0.02, unit="m",
+            tip="Shifts all trackers up or down in VRChat space (meters).",
+        )
+        self.vrc_off_z = tk.DoubleVar(value=0.0)
+        f.slider(
+            "Global offset Z (fwd)", self.vrc_off_z, -2.0, 2.0, 0.02, unit="m",
+            tip="Shifts all trackers forward or backward in VRChat space (meters).",
+        )
+
+        f.section("Active Trackers")
+        self.vrc_head = tk.BooleanVar(value=True)
+        f.check(
+            "Head position", self.vrc_head,
+            tip="Sends head position over OSC so VRChat can align camera-space tracking with your headset.",
+        )
+        self.vrc_head_rot = tk.BooleanVar(value=False)
+        f.check(
+            "Head yaw alignment", self.vrc_head_rot,
+            tip="Sends chest-derived head yaw to VRChat for automatic playspace orientation alignment.",
+        )
+        self.vrc_chest = tk.BooleanVar(value=True)
+        f.check("Chest", self.vrc_chest, tip="Enables OSC tracker 6 for upper torso / chest.")
+        self.vrc_hips = tk.BooleanVar(value=True)
+        f.check("Hips", self.vrc_hips, tip="Enables OSC tracker 1 for pelvis / hips.")
+        self.vrc_knees = tk.BooleanVar(value=True)
+        f.check("Left / Right knee", self.vrc_knees, tip="Enables OSC trackers 4 and 5 for left and right knees.")
+        self.vrc_feet = tk.BooleanVar(value=True)
+        f.check("Left / Right foot", self.vrc_feet, tip="Enables OSC trackers 2 and 3 for left and right feet.")
+        self.vrc_foot_rot = tk.BooleanVar(value=True)
+        f.check("Foot rotation", self.vrc_foot_rot, tip="Sends 3-DOF ankle/foot orientation in addition to foot position.")
+        self.vrc_elbows = tk.BooleanVar(value=False)
+        f.check("Left / Right elbow", self.vrc_elbows, tip="Enables OSC trackers 7 and 8 for left and right elbows.")
+
+    def _build_offsets_tab(self, parent: tk.Frame) -> None:
+        f = _TabForm(parent)
+        f.section("Select Tracker")
+
+        self._vrc_offsets = {k: [0.0] * 6 for k in TRACKER_KEYS}
+        self._selected_tracker = tk.StringVar(value="chest")
+        self._off_vars = [tk.DoubleVar(value=0.0) for _ in range(6)]
+        self._off_syncing = False
+
+        skel_cv = tk.Canvas(
+            parent, bg=VIEWPORT_BG, height=224,
+            highlightthickness=1, highlightbackground=BORDER,
+        )
+        skel_cv.grid(row=f.row, column=0, sticky="ew", padx=14, pady=(2, 8))
+        f.row += 1
+        attach_tooltip(skel_cv, "Click any tracker node to fine-tune its individual position and rotation offset.")
+
+        nodes = {
+            "head": (150, 24, "Head"),
+            "chest": (150, 68, "Chest"),
+            "hips": (150, 114, "Hips"),
+            "left_elbow": (90, 74, "L Elbow"),
+            "right_elbow": (210, 74, "R Elbow"),
+            "left_knee": (118, 160, "L Knee"),
+            "right_knee": (182, 160, "R Knee"),
+            "left_foot": (114, 204, "L Foot"),
+            "right_foot": (186, 204, "R Foot"),
+        }
+        edges = [
+            ("head", "chest"), ("chest", "hips"),
+            ("chest", "left_elbow"), ("chest", "right_elbow"),
+            ("hips", "left_knee"), ("hips", "right_knee"),
+            ("left_knee", "left_foot"), ("right_knee", "right_foot"),
+        ]
+
+        def _draw_skel():
+            skel_cv.delete("all")
+            sel = self._selected_tracker.get()
+            for a, b in edges:
+                ax, ay, _ = nodes[a]
+                bx, by, _ = nodes[b]
+                skel_cv.create_line(ax, ay, bx, by, fill=BORDER, width=2)
+            for key, (x, y, label) in nodes.items():
+                is_sel = key == sel
+                r = 10 if is_sel else 8
+                skel_cv.create_oval(
+                    x - r, y - r, x + r, y + r,
+                    fill=ACCENT if is_sel else INPUT_BG,
+                    outline="#ffffff" if is_sel else MUTED,
+                    width=2 if is_sel else 1,
+                )
+                skel_cv.create_text(
+                    x, y + 16, text=label,
+                    fill=TEXT if is_sel else MUTED,
+                    font=("Segoe UI", 7, "bold" if is_sel else "normal"),
+                )
+
+        def _select_node(key: str):
+            self._selected_tracker.set(key)
+            self._off_syncing = True
+            for var, val in zip(self._off_vars, self._vrc_offsets[key]):
+                var.set(val)
+            self._off_syncing = False
+            _draw_skel()
+
+        def _on_skel_click(e):
+            best_k, best_d = None, 1e9
+            for key, (x, y, _) in nodes.items():
+                d = (e.x - x) ** 2 + (e.y - y) ** 2
+                if d < best_d:
+                    best_k, best_d = key, d
+            if best_k is not None and best_d <= 28 ** 2:
+                _select_node(best_k)
+
+        skel_cv.bind("<Button-1>", _on_skel_click)
+        self._select_node_fn = _select_node
+        _draw_skel()
+
+        def _on_off_change(*_):
+            if self._off_syncing:
+                return
+            try:
+                self._vrc_offsets[self._selected_tracker.get()] = [float(v.get()) for v in self._off_vars]
+            except Exception:
+                pass
+
+        for v in self._off_vars:
+            v.trace_add("write", _on_off_change)
+
+        f.section("Selected Tracker Offset")
+        tk.Label(
+            parent, textvariable=self._selected_tracker, bg=SURFACE, fg=ACCENT,
+            font=("Segoe UI", 9, "bold"), anchor="w",
+        ).grid(row=f.row, column=0, sticky="w", padx=14, pady=(0, 4))
+        f.row += 1
+
+        specs = [
+            ("Offset X (right)", -0.5, 0.5, 0.01, "m", "{:.2f}", "Fine position offset along the X axis (left/right) for the selected tracker."),
+            ("Offset Y (up)", -0.5, 0.5, 0.01, "m", "{:.2f}", "Fine position offset along the Y axis (up/down) for the selected tracker."),
+            ("Offset Z (fwd)", -0.5, 0.5, 0.01, "m", "{:.2f}", "Fine position offset along the Z axis (forward/back) for the selected tracker."),
+            ("Pitch", -45.0, 45.0, 1.0, "deg", "{:.0f}", "Fine pitch rotation offset (degrees) for the selected tracker."),
+            ("Yaw", -180.0, 180.0, 1.0, "deg", "{:.0f}", "Fine yaw rotation offset (degrees) for the selected tracker."),
+            ("Roll", -45.0, 45.0, 1.0, "deg", "{:.0f}", "Fine roll rotation offset (degrees) for the selected tracker."),
+        ]
+        for idx, (lbl, lo, hi, res, unit, fmt, tip) in enumerate(specs):
+            f.slider(lbl, self._off_vars[idx], lo, hi, res, unit=unit, fmt=fmt, tip=tip)
+
+        btn_row = tk.Frame(parent, bg=SURFACE)
+        btn_row.grid(row=f.row, column=0, sticky="ew", padx=14, pady=(6, 14))
+        btn_row.columnconfigure(0, weight=1)
+        btn_row.columnconfigure(1, weight=1)
+
+        def _reset_sel():
+            key = self._selected_tracker.get()
+            self._vrc_offsets[key] = [0.0] * 6
+            _select_node(key)
+
+        def _reset_all():
+            for k in self._vrc_offsets:
+                self._vrc_offsets[k] = [0.0] * 6
+            _select_node(self._selected_tracker.get())
+
+        rst_sel = tk.Button(
+            btn_row, text="Reset Selected", command=_reset_sel, bg=INPUT_BG, fg=TEXT,
+            relief="flat", font=("Segoe UI", 8), cursor="hand2", pady=5,
+            highlightthickness=1, highlightbackground=BORDER,
+        )
+        rst_sel.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        attach_tooltip(rst_sel, "Zero out position and rotation offsets for the currently selected tracker.")
+
+        rst_all = tk.Button(
+            btn_row, text="Reset All", command=_reset_all, bg=INPUT_BG, fg=RED,
+            relief="flat", font=("Segoe UI", 8), cursor="hand2", pady=5,
+            highlightthickness=1, highlightbackground=BORDER,
+        )
+        rst_all.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+        attach_tooltip(rst_all, "Zero out per-tracker offsets for all trackers.")
+
+    def _build_advanced_tab(self, parent: tk.Frame) -> None:
+        f = _TabForm(parent)
+
+        f.section("Latency & Scheduling")
+        self.vrc_low_latency = tk.BooleanVar(value=True)
+        f.check(
+            "Skip preview frames for lower latency", self.vrc_low_latency,
+            tip="Renders the GUI preview every 4th frame while still sending OSC every frame, reducing UI overhead.",
+        )
+        self.vrc_cam_drain = tk.BooleanVar(value=True)
+        f.check(
+            "Drain stale USB camera frames", self.vrc_cam_drain,
+            tip="Flushes buffered camera frames before reading so inference always uses the newest frame.",
+        )
+        self.vrc_high_prio = tk.BooleanVar(value=True)
+        f.check(
+            "Prioritize GPU & CPU over VRChat", self.vrc_high_prio,
+            tip="Sets high Windows CPU and D3D GPU scheduling priority so VRChat does not starve pose inference.",
+        )
+
+        self.vrc_target_fps = tk.IntVar(value=45)
+        f.slider(
+            "Target FPS (0 = uncapped)", self.vrc_target_fps, 0, 60, 5, unit="fps", fmt="{:d}",
+            tip="Caps the tracking loop rate to keep GPU usage steady and leave headroom for VRChat. 0 runs uncapped.",
+        )
+        self.vrc_lead_ms = tk.DoubleVar(value=0.0)
+        f.slider(
+            "Motion prediction lead", self.vrc_lead_ms, 0.0, 40.0, 2.0, unit="ms", fmt="{:.0f}",
+            tip="Extrapolates tracker positions slightly forward in time using velocity to offset camera/inference latency.",
+        )
+
+    # ---------------- Settings ----------------
+    SETTINGS_PATH = ROOT_DIR / "hmr_fbt_settings.json"
+    _SETTING_VARS = (
+        "model", "fit", "device", "detector", "max_persons", "det_stride", "det_conf",
+        "camera", "focal", "pose_filter", "pose_filter_strength", "vrc_deadzone_cm",
+        "mirror", "ovl_skeleton", "ovl_boxes", "ovl_timings",
+        "vrc_osc_enabled", "vrc_pitch", "vrc_roll", "vrc_yaw", "vrc_scale", "vrc_leg_scale",
+        "vrc_knee_straighten", "vrc_off_x", "vrc_off_y", "vrc_off_z", "vrc_real_height",
+        "vrc_head", "vrc_head_rot", "vrc_hips", "vrc_feet", "vrc_foot_rot",
+        "vrc_knees", "vrc_chest", "vrc_elbows",
+        "vrc_low_latency", "vrc_cam_drain", "vrc_high_prio", "vrc_target_fps", "vrc_lead_ms",
+    )
+
+    def _snapshot_settings(self) -> dict:
+        return {
+            "vars": {k: getattr(self, k).get() for k in self._SETTING_VARS},
+            "offsets": {k: list(v) for k, v in self._vrc_offsets.items()},
+        }
+
+    def _apply_settings_dict(self, data: dict) -> None:
+        for k, val in data.get("vars", {}).items():
+            if hasattr(self, k):
+                try:
+                    getattr(self, k).set(val)
+                except Exception:
+                    pass
+        for k, vals in data.get("offsets", {}).items():
+            if k in self._vrc_offsets and len(vals) == 6:
+                self._vrc_offsets[k] = [float(x) for x in vals]
+        if hasattr(self, "_select_node_fn"):
+            self._select_node_fn(self._selected_tracker.get())
+
+    def _save_settings(self) -> None:
+        try:
+            self.SETTINGS_PATH.write_text(json.dumps(self._snapshot_settings(), indent=2), encoding="utf-8")
+            self.status.set("Settings saved")
+        except Exception as e:
+            self.status.set(f"Failed to save settings: {e}")
+
+    def _load_settings(self) -> None:
+        if not self.SETTINGS_PATH.exists():
+            return
+        try:
+            data = json.loads(self.SETTINGS_PATH.read_text(encoding="utf-8"))
+            self._apply_settings_dict(data)
+        except Exception:
+            pass
+
+    def _reset_settings(self) -> None:
+        self._apply_settings_dict(self._default_settings)
+        try:
+            if self.SETTINGS_PATH.exists():
+                self.SETTINGS_PATH.unlink()
+        except Exception:
+            pass
+        self.status.set("Settings reset to defaults")
+
+    # ---------------- Pipeline & Runtime ----------------
+    def _parse_focal(self) -> float | None:
+        s = self.focal.get().strip()
+        if not s:
+            return None
+        try:
+            return float(s)
+        except ValueError:
+            raise ValueError("Focal length must be a number")
+
+    def _current_pose_filter(self) -> tuple[str | None, float]:
+        kind = self.pose_filter.get()
+        strength = float(self.pose_filter_strength.get())
+        if kind == "none" or strength <= 0.0:
+            return None, strength
+        return kind, strength
+
+    def _bind_realtime_settings(self) -> None:
+        for var in (self.pose_filter, self.pose_filter_strength,
+                    self.det_conf, self.det_stride, self.max_persons, self.focal):
+            var.trace_add("write", lambda *_: self._apply_realtime_settings())
+        for var in (self.model, self.fit, self.device, self.detector):
+            var.trace_add("write", lambda *_: self._schedule_model_reload())
+        self.camera.trace_add("write", lambda *_: self._on_camera_change())
+        self.vrc_high_prio.trace_add("write", lambda *_: self._apply_process_priority())
+        self._apply_process_priority()
+
+    def _apply_process_priority(self) -> None:
+        if not sys.platform.startswith("win"):
+            return
+        try:
+            import ctypes
+            high = bool(self.vrc_high_prio.get())
+            k32 = ctypes.windll.kernel32
+            k32.GetCurrentProcess.restype = ctypes.c_void_p
+            k32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+            proc = k32.GetCurrentProcess()
+            k32.SetPriorityClass(proc, 0x00000080 if high else 0x00000020)
+            gdi32 = ctypes.windll.gdi32
+            gdi32.D3DKMTSetProcessSchedulingPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            gdi32.D3DKMTSetProcessSchedulingPriorityClass.restype = ctypes.c_int32
+            if high:
+                if gdi32.D3DKMTSetProcessSchedulingPriorityClass(proc, 4) != 0:
+                    gdi32.D3DKMTSetProcessSchedulingPriorityClass(proc, 3)
+            else:
+                gdi32.D3DKMTSetProcessSchedulingPriorityClass(proc, 1)
+        except Exception:
+            pass
+
+    def _on_camera_change(self) -> None:
+        if self.process is not None:
+            self._camera_dirty.set()
+
+    def _start_calibration(self, mode: str = "stand") -> None:
+        if self.process is None:
+            self.status.set("Start tracking first, then calibrate")
+            return
+        self._calib_frames = []
+        self._calib_mode = mode
+        self._calibrating = True
+        if mode == "toes":
+            self.status.set("Calibrating leg scale: touch hands to feet for 15 frames...")
+        else:
+            self.status.set("Calibrating: stand straight / T-pose for 15 frames...")
+
+    def _schedule_model_reload(self) -> None:
+        if self.process is None or self._starting:
+            return
+        if self._reload_after_id is not None:
+            self.after_cancel(self._reload_after_id)
+        self._reload_after_id = self.after(200, self._start_model_reload)
+
+    def _start_model_reload(self) -> None:
+        self._reload_after_id = None
+        if self.process is None or self._reloading_models:
+            return
+        self._reloading_models = True
+        self.status.set("Reloading model...")
+        threading.Thread(target=self._reload_models_worker, daemon=True).start()
+
+    def _reload_models_worker(self) -> None:
+        try:
+            new_pipe = self.build_pipeline()
+            if not self.stop_event.is_set() and self.process is not None:
+                with self._pipeline_lock:
+                    old_pipe = self.process
+                    self.process = new_pipe
+                if old_pipe is not None:
+                    old_pipe.close()
+                self.after(0, lambda: self.status.set("Tracking active"))
+            else:
+                new_pipe.close()
+        except Exception as e:
+            self.after(0, lambda e=e: self.status.set(f"Model reload failed: {e}"))
+        finally:
+            self._reloading_models = False
+
+    def _apply_realtime_settings(self) -> None:
+        pipeline = self.process
+        if pipeline is None:
+            return
+        try:
+            kind, strength = self._current_pose_filter()
+            if kind is None:
+                pipeline.hmr.pose_filter = None
+            elif pipeline.hmr.pose_filter is not None and pipeline.hmr.pose_filter.kind == kind:
+                pipeline.hmr.pose_filter.set_strength(strength)
+            else:
+                from instanthmr.smoothing import PoseFilter
+                pipeline.hmr.pose_filter = PoseFilter(kind, strength=strength)
+        except Exception:
+            pass
+
+        try:
+            pipeline.detector.confidence = float(self.det_conf.get())
+        except Exception:
+            pass
+        try:
+            pipeline.detector_stride = max(0, int(self.det_stride.get()))
+        except Exception:
+            pass
+        try:
+            mp = max(1, int(self.max_persons.get()))
+            if mp > pipeline.hmr.max_batch:
+                self._schedule_model_reload()
+            else:
+                pipeline.detector.max_persons = mp
+        except Exception:
+            pass
+        try:
+            pipeline.hmr.focal = self._parse_focal()
+        except Exception:
+            pass
+        try:
+            if self._smoother is not None:
+                if kind is None:
+                    self._smoother = None
+                else:
+                    self._smoother.set_strength(strength)
+        except Exception:
+            pass
+
+    def build_pipeline(self):
+        from instanthmr import PosePipeline
+        from instanthmr.detector import PersonDetector
+        from instanthmr.inference import InstantHMR
+        from instanthmr.models import resolve_model
+
+        focal = self._parse_focal()
+        pose_filter, strength = self._current_pose_filter()
+        max_persons = int(self.max_persons.get())
+
+        hmr_key = (self.model.get(), int(self.fit.get()), self.device.get(), max_persons)
+        if self._cached_hmr is None or self._cached_hmr_key != hmr_key:
+            self._cached_hmr = InstantHMR(
+                resolve_model(self.model.get(), int(self.fit.get())),
+                device=self.device.get(), focal=focal, max_batch=max_persons,
+            )
+            self._cached_hmr.warmup(max_persons)
+            self._cached_hmr_key = hmr_key
+
+        det_key = (self.detector.get(),)
+        if self._cached_detector is None or self._cached_det_key != det_key:
+            self._cached_detector = PersonDetector(self.detector.get(), float(self.det_conf.get()), max_persons)
+            self._cached_detector(np.zeros((288, 288, 3), np.uint8))
+            self._cached_det_key = det_key
+
+        return PosePipeline(
+            model=self.model.get(), fit=int(self.fit.get()), device=self.device.get(),
+            detector=self.detector.get(), det_confidence=float(self.det_conf.get()),
+            max_persons=max_persons, detector_stride=int(self.det_stride.get()),
+            focal=focal, pose_filter=pose_filter, pose_filter_strength=strength,
+            async_detector=True, hmr=self._cached_hmr, detector_model=self._cached_detector,
+        )
+
+    def start(self) -> None:
+        if self.process is not None or self._starting:
+            return
+        self._starting = True
+        self._failed = False
+        self._smoother = None
+        self.stop_event.clear()
+        self.start_btn.config(state="disabled", bg=INPUT_BG, fg=MUTED)
+        self.stop_btn.config(state="normal", bg=RED, fg="#ffffff")
+        self._stats_reset()
+        self._set_state("loading")
+
+        models_cached = (
+            self._cached_hmr is not None
+            and self._cached_hmr_key == (self.model.get(), int(self.fit.get()), self.device.get(), int(self.max_persons.get()))
+            and self._cached_detector is not None
+            and self._cached_det_key == (self.detector.get(),)
+        )
+        msg = "Opening camera..." if models_cached else "Loading models (first run downloads weights into models/)..."
+        self.status.set(msg)
+        self._show_message(msg)
+        threading.Thread(target=self._worker_thread, daemon=True).start()
+
+    def _worker_thread(self) -> None:
+        try:
+            pipeline = self.build_pipeline()
+        except Exception as e:
+            self.after(0, lambda e=e: self._fail(str(e)))
+            self.after(0, self._stopped)
+            return
+        if self.stop_event.is_set():
+            self.after(0, self._stopped)
+            return
+        self.process = pipeline
+        self._run(pipeline)
+
+    def stop(self) -> None:
+        self.stop_event.set()
+
+    def _set_state(self, kind: str) -> None:
+        states = {
+            "idle": ("IDLE", MUTED, INPUT_BG),
+            "loading": ("LOADING", AMBER, INPUT_BG),
+            "running": ("LIVE", "#ffffff", GREEN),
+            "error": ("ERROR", "#ffffff", RED),
+        }
+        label, fg, bg = states.get(kind, ("IDLE", MUTED, INPUT_BG))
+        self.state_badge.config(text=label, fg=fg, bg=bg)
+
+    def _stats_reset(self) -> None:
+        self._fps_ts = []
+        self._stats = {"det_ms": 0.0, "hmr_ms": 0.0, "persons": 0, "fps": 0.0}
+        self.stats_label.config(text="")
+
+    def _show_message(self, text: str, fg: str = MUTED) -> None:
+        self._photo = None
+        self._photo_size = None
+        self.preview_label.config(image="", text=text, fg=fg, font=("Segoe UI", 11))
+
+    # ---------------- Capture Loop ----------------
+    def _run(self, pipeline) -> None:
+        cap = _open_camera(int(self.camera.get()))
+        try:
+            self.after(0, lambda: self.status.set("Warming up camera..."))
+            self.after(0, lambda: self._show_message("Warming up camera..."))
+
+            warmup = 0
+            while not self.stop_event.is_set():
+                ok, frame = cap.read()
+                if ok and frame is not None and frame.size > 0:
+                    break
+                warmup += 1
+                if warmup > 200:
+                    raise RuntimeError("Camera timed out. Close other apps using the camera and retry.")
+                time.sleep(0.1)
+            if self.stop_event.is_set():
+                cap.release()
+                return
+
+            self.after(0, lambda: self._set_state("running"))
+            self.after(0, lambda: self.status.set("Tracking active"))
+
+            grabber = _CameraGrabber(cap, drain_var=self.vrc_cam_drain)
+            last_seq = -1
+            frame_i = 0
+            last_frame_ts = time.perf_counter()
+            try:
+                while not self.stop_event.is_set():
+                    if self._camera_dirty.is_set():
+                        self._camera_dirty.clear()
+                        grabber.stop()
+                        cap.release()
+                        cap = _open_camera(int(self.camera.get()))
+                        grabber = _CameraGrabber(cap, drain_var=self.vrc_cam_drain)
+                        last_seq = -1
+                        last_frame_ts = time.perf_counter()
+                        self.after(0, lambda: self.status.set("Switched camera"))
+                        continue
+
+                    bgr, seq = grabber.read_latest(last_seq)
+                    if bgr is None:
+                        if time.perf_counter() - last_frame_ts > 10.0:
+                            raise RuntimeError("Camera stopped delivering frames.")
+                        time.sleep(0.001)
+                        continue
+
+                    last_seq = seq
+                    t_frame_start = time.perf_counter()
+                    last_frame_ts = t_frame_start
+                    frame_i += 1
+
+                    if self.mirror.get():
+                        bgr = cv2.flip(bgr, 1)
+                    rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+
+                    try:
+                        now_ts = time.time()
+                        with self._pipeline_lock:
+                            active_pipe = self.process or pipeline
+                            result = active_pipe(rgb, now_ts)
+                        kind, strength = self._current_pose_filter()
+                        if kind is not None and strength > 0.0:
+                            if self._smoother is None:
+                                from instanthmr.smoothing import TemporalSmoother
+                                self._smoother = TemporalSmoother(fields=("joints_2d", "cam_trans"), strength=strength)
+                            result.persons = self._smoother(result.persons, now_ts)
+                    except Exception as e:
+                        raise RuntimeError(f"Pipeline error: {e}")
+
+                    if result.persons:
+                        from vrchat_osc import VRChatOSCStreamer, calibrate_from_joints, calibrate_touch_toes, extract_trackers
+                        raw_j = result.persons[0].joints_3d_cam
+                        self._last_raw_joints = raw_j
+
+                        if self._calibrating:
+                            self._calib_frames.append(raw_j.copy())
+                            if len(self._calib_frames) >= 15:
+                                frames = list(self._calib_frames)
+                                mode = self._calib_mode
+                                self._calibrating = False
+                                self._calib_frames = []
+                                if mode == "toes":
+                                    ls = calibrate_touch_toes(frames, float(self.vrc_pitch.get()), float(self.vrc_roll.get()))
+                                    self.after(0, lambda val=ls: (
+                                        self.vrc_leg_scale.set(val),
+                                        self.status.set(f"Calibrated leg scale: {val}"),
+                                    ))
+                                else:
+                                    rh_s = self.vrc_real_height.get().strip()
+                                    rh = float(rh_s) if rh_s else None
+                                    pitch_d, roll_d, depth_d, sc = calibrate_from_joints(frames, real_height_m=rh)
+
+                                    def _apply_cal(p=pitch_d, r=roll_d, d=depth_d, s=sc):
+                                        self.vrc_pitch.set(p)
+                                        self.vrc_roll.set(r)
+                                        self.vrc_off_z.set(d)
+                                        if s is not None:
+                                            self.vrc_scale.set(s)
+                                        self.status.set(
+                                            f"Calibrated: pitch {p} deg, roll {r} deg, Z {d} m"
+                                            + (f", scale {s}" if s else "")
+                                        )
+
+                                    self.after(0, _apply_cal)
+
+                        self._last_vrc_trackers = extract_trackers(
+                            raw_j,
+                            pitch_deg=float(self.vrc_pitch.get()),
+                            roll_deg=float(self.vrc_roll.get()),
+                            yaw_deg=float(self.vrc_yaw.get()),
+                            scale=float(self.vrc_scale.get()),
+                            leg_scale=float(self.vrc_leg_scale.get()),
+                            knee_straighten=float(self.vrc_knee_straighten.get()),
+                            offset_xyz=(
+                                float(self.vrc_off_x.get()),
+                                float(self.vrc_off_y.get()),
+                                float(self.vrc_off_z.get()),
+                            ),
+                            vertices_cam=result.persons[0].vertices_cam,
+                        )
+                        if self.vrc_osc_enabled.get():
+                            if self._osc_streamer is None:
+                                self._osc_streamer = VRChatOSCStreamer()
+                            self._osc_streamer.send(
+                                self._last_vrc_trackers,
+                                head=bool(self.vrc_head.get()),
+                                head_rot=bool(self.vrc_head_rot.get()),
+                                hips=bool(self.vrc_hips.get()),
+                                feet=bool(self.vrc_feet.get()),
+                                foot_rot=bool(self.vrc_foot_rot.get()),
+                                knees=bool(self.vrc_knees.get()),
+                                chest=bool(self.vrc_chest.get()),
+                                elbows=bool(self.vrc_elbows.get()),
+                                lead_ms=float(self.vrc_lead_ms.get()),
+                                timestamp=now_ts,
+                                offsets={k: tuple(v) for k, v in self._vrc_offsets.items()},
+                                deadzone_cm=float(self.vrc_deadzone_cm.get()),
+                            )
+                    else:
+                        self._last_vrc_trackers = None
+
+                    self._record_stats(result)
+                    preview_stride = 4 if self.vrc_low_latency.get() else 1
+                    if frame_i % preview_stride == 0:
+                        self._draw_2d_overlay(bgr, result)
+                        self._schedule_ui_update(bgr, result)
+
+                    tfps = int(self.vrc_target_fps.get())
+                    if tfps > 0:
+                        rem = (1.0 / tfps) - (time.perf_counter() - t_frame_start)
+                        if rem > 0.001:
+                            time.sleep(rem)
+            finally:
+                grabber.stop()
+        except Exception as e:
+            self.after(0, lambda e=e: self._fail(str(e)))
+        finally:
+            cap.release()
+            with self._pipeline_lock:
+                if self.process is not None and self.process is not pipeline:
+                    self.process.close()
+            pipeline.close()
+            self.after(0, self._stopped)
+
+    def _draw_2d_overlay(self, bgr: np.ndarray, result) -> None:
+        thick = max(2, round(min(bgr.shape[:2]) / 400))
+        for p in result.persons:
+            j = p.joints_2d
+            x1, y1, x2, y2 = p.bbox.astype(int)
+            if self.ovl_boxes.get():
+                cv2.rectangle(bgr, (x1, y1), (x2, y2), (59, 130, 246), thick)
+                cv2.putText(
+                    bgr, f"{p.confidence:.2f}", (x1, max(0, y1 - 8)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (59, 130, 246), 1, cv2.LINE_AA,
+                )
+            if self.ovl_skeleton.get():
+                pts = j.astype(int)
+                for a, b in BODY_EDGES:
+                    if a < len(pts) and b < len(pts):
+                        cv2.line(bgr, tuple(pts[a]), tuple(pts[b]), (230, 200, 50), thick, cv2.LINE_AA)
+                for idx in BODY_JOINTS:
+                    if idx < len(pts):
+                        cv2.circle(bgr, tuple(pts[idx]), thick + 1, (50, 220, 120), -1, cv2.LINE_AA)
+
+        if not self.ovl_timings.get():
+            return
+        is_async = self.process is not None and getattr(self.process, "async_detector", False)
+        total = result.hmr_ms if is_async else (result.detector_ms + result.hmr_ms)
+        fps = 1000.0 / total if total > 0 else 0.0
+        det_tag = " (bg)" if is_async else ""
+        lines = [
+            f"det   {result.detector_ms:5.1f} ms{det_tag}",
+            f"hmr   {result.hmr_ms:5.1f} ms",
+            f"total {total:5.1f} ms ({fps:.0f} fps)",
+        ]
+        scale = max(0.5, min(bgr.shape[:2]) / 1200)
+        line_h = int(22 * scale)
+        panel = bgr.copy()
+        cv2.rectangle(panel, (8, 8), (int(220 * scale) + 12, 16 + line_h * len(lines)), (15, 15, 18), -1)
+        cv2.addWeighted(panel, 0.6, bgr, 0.4, 0, bgr)
+        for k, line in enumerate(lines):
+            cv2.putText(
+                bgr, line, (14, 14 + line_h * (k + 1)), cv2.FONT_HERSHEY_SIMPLEX,
+                scale * 0.58, (240, 240, 242), max(1, round(scale * 1.3)), cv2.LINE_AA,
+            )
+
+    def _record_stats(self, result) -> None:
+        now = time.perf_counter()
+        self._fps_ts.append(now)
+        self._fps_ts = [t for t in self._fps_ts if now - t < 2.0]
+        fps = len(self._fps_ts) / 2.0 if self._fps_ts else 0.0
+        self._stats = {
+            "det_ms": result.detector_ms,
+            "hmr_ms": result.hmr_ms,
+            "persons": len(result.persons),
+            "fps": fps,
+        }
+
+    def _schedule_ui_update(self, bgr: np.ndarray, result) -> None:
+        with self._ui_lock:
+            self._pending_ui = (bgr, result)
+            if not self._ui_scheduled:
+                self._ui_scheduled = True
+                self.after(0, self._flush_ui)
+
+    def _flush_ui(self) -> None:
+        with self._ui_lock:
+            item = self._pending_ui
+            self._pending_ui = None
+            self._ui_scheduled = False
+        if item is not None and not self.stop_event.is_set():
+            bgr, result = item
+            self._show_frame(bgr)
+            self._show_3d(result)
+
+    def _show_frame(self, bgr: np.ndarray) -> None:
+        h, w = bgr.shape[:2]
+        if self.preview_label.winfo_width() > 10:
+            max_w = max(640, self.preview_label.winfo_width() - 6)
+            if w > max_w:
+                scale = max_w / w
+                bgr = cv2.resize(bgr, (int(w * scale), int(h * scale)))
+        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        rh, rw = rgb.shape[:2]
+        from PIL import Image, ImageTk
+        pil_img = Image.fromarray(rgb)
+        if self._photo is None or self._photo_size != (rw, rh):
+            self._photo = ImageTk.PhotoImage(pil_img)
+            self._photo_size = (rw, rh)
+            self.preview_label.config(image=self._photo, text="")
+        else:
+            self._photo.paste(pil_img)
+        self.stats_label.config(
+            text=f"{self._stats['fps']:4.1f} fps  |  det {self._stats['det_ms']:4.1f} ms  |  "
+                 f"hmr {self._stats['hmr_ms']:4.1f} ms  |  {self._stats['persons']}p"
+        )
+
+    # ---------------- 3D Preview ----------------
+    def _on_3d_resize(self) -> None:
+        self.after(30, lambda: self._show_3d(self._last_3d_result) if self._last_3d_result is not None
+                   else self._draw_3d_empty())
+
+    def _draw_3d_empty(self) -> None:
+        self.p3d_canvas.delete("all")
+        self.p3d_canvas.update_idletasks()
+        w = max(self.p3d_canvas.winfo_width(), 200)
+        h = max(self.p3d_canvas.winfo_height(), 120)
+        self.p3d_canvas.create_text(
+            w // 2, h // 2, text="3D skeleton preview",
+            fill=MUTED, font=("Segoe UI", 11),
+        )
+
+    def _show_3d(self, result) -> None:
+        if result is None:
+            self._draw_3d_empty()
+            return
+        self._last_3d_result = result
+        c = self.p3d_canvas
+        c.delete("all")
+        w = max(c.winfo_width() - 4, 200)
+        h = max(c.winfo_height() - 4, 80)
+        c.create_rectangle(0, 0, w, h, fill=VIEWPORT_BG, outline="")
+
+        if not result.persons:
+            c.create_text(w // 2, h // 2, text="No person detected", fill=MUTED, font=("Segoe UI", 11))
+            return
+
+        for person_idx, p in enumerate(result.persons[:2]):
+            self._draw_3d_person(c, p, w, h, person_idx, min(len(result.persons), 2))
+
+    def _draw_3d_person(self, c: tk.Canvas, p, w: int, h: int, idx: int, n_persons: int) -> None:
+        panel_w = w // n_persons
+        x0 = panel_w * idx
+        c.create_rectangle(x0, 0, x0 + panel_w, h, outline=BORDER, width=1)
+        cx, cy = x0 + panel_w / 2, h / 2
+
+        raw = []
+        for j in p.joints_3d_cam:
+            z = max(float(j[2]), 0.001)
+            raw.append((float(j[0]) / z, float(j[1]) / z, z))
+        if not raw:
+            return
+
+        rxs = [x for x, _, _ in raw]
+        rys = [y for _, y, _ in raw]
+        xmin, xmax = min(rxs), max(rxs)
+        ymin, ymax = min(rys), max(rys)
+        scale = min(max(panel_w - 40, 50) / max(xmax - xmin, 1e-3),
+                    max(h - 40, 40) / max(ymax - ymin, 1e-3))
+
+        pts = [
+            (cx + (x - (xmin + xmax) / 2) * scale, cy + (y - (ymin + ymax) / 2) * scale, z)
+            for x, y, z in raw
+        ]
+        zs = [z for _, _, z in pts]
+        zmin, zmax = min(zs), max(zs)
+        zspan = max(zmax - zmin, 0.001)
+
+        for a, b in FULL_EDGES:
+            if a >= len(pts) or b >= len(pts):
+                continue
+            ax, ay, az = pts[a]
+            bx, by, bz = pts[b]
+            t = ((az + bz) / 2 - zmin) / zspan
+            c.create_line(ax, ay, bx, by, fill=_depth_color(t), width=max(1, int(3.5 - 2 * t)), capstyle="round")
+
+        for x, y, z in pts:
+            t = (z - zmin) / zspan
+            r = max(2, 5 - 3 * t)
+            c.create_oval(x - r, y - r, x + r, y + r, fill=_depth_color(t), outline="")
+
+        c.create_text(
+            x0 + 10, 8, text=f"Person {idx + 1} ({p.confidence:.2f})",
+            fill=MUTED, font=("Segoe UI", 8), anchor="nw",
+        )
+
+    def _fail(self, message: str) -> None:
+        self.stop_event.set()
+        self._failed = True
+        self._starting = False
+        self._set_state("error")
+        self.status.set(f"Error: {message}")
+        self._show_message(message, fg=RED)
+        self._draw_3d_empty()
+        self._last_3d_result = None
+
+    def _stopped(self) -> None:
+        self.process = None
+        self._starting = False
+        if self.stop_event.is_set():
+            self.start_btn.config(state="normal", bg=GREEN, fg="#ffffff")
+            self.stop_btn.config(state="disabled", bg=INPUT_BG, fg=MUTED)
+            if not self._failed:
+                self._set_state("idle")
+                self.status.set("Stopped")
+        self._failed = False
+        self._last_3d_result = None
+
+    def _on_close(self) -> None:
+        self.stop_event.set()
+        self.destroy()
+
+    def run(self) -> None:
+        self.mainloop()
+
+
+class _CameraGrabber:
+    """Reads camera frames on a dedicated thread so cap.read() never stalls inference."""
+
+    def __init__(self, cap, drain_var=None):
+        self.cap = cap
+        self.drain_var = drain_var
+        self.lock = threading.Lock()
+        self.frame = None
+        self.seq = 0
+        self.stopped = False
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self.thread.start()
+
+    def _loop(self) -> None:
+        while not self.stopped:
+            if self.drain_var is not None and self.drain_var.get():
+                for _ in range(3):
+                    t0 = time.perf_counter()
+                    if not self.cap.grab() or (time.perf_counter() - t0) > 0.002:
+                        break
+                ok, bgr = self.cap.retrieve()
+            else:
+                ok, bgr = self.cap.read()
+            if ok and bgr is not None and bgr.size > 0:
+                with self.lock:
+                    self.frame = bgr
+                    self.seq += 1
+            else:
+                time.sleep(0.005)
+
+    def read_latest(self, last_seq: int):
+        with self.lock:
+            if self.seq == last_seq or self.frame is None:
+                return None, last_seq
+            return self.frame, self.seq
+
+    def stop(self) -> None:
+        self.stopped = True
+        self.thread.join(timeout=1.0)
+
+
+def _open_camera(index: int):
+    backends = [cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY] if sys.platform.startswith("win") else [cv2.CAP_ANY]
+    for backend in backends:
+        cap = cv2.VideoCapture(index, backend) if backend != cv2.CAP_ANY else cv2.VideoCapture(index)
+        if cap.isOpened():
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            cap.set(cv2.CAP_PROP_FPS, 60)
+            return cap
+        cap.release()
+    return cv2.VideoCapture(index)
+
+
+def _depth_color(t: float) -> str:
+    t = max(0.0, min(1.0, t))
+    r = int(0x60 + (0x3B - 0x60) * t)
+    g = int(0xA5 + (0x42 - 0xA5) * t)
+    b = int(0xFA + (0x78 - 0xFA) * t)
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+if __name__ == "__main__":
+    App().run()
