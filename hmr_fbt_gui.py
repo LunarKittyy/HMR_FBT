@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -874,7 +875,7 @@ class App(tk.Tk):
         f = _TabForm(parent)
 
         f.section("Latency & Scheduling")
-        self.vrc_low_latency = tk.BooleanVar(value=True)
+        self.vrc_low_latency = tk.BooleanVar(value=False)
         f.check(
             "Skip preview frames for lower latency", self.vrc_low_latency,
             tip="Renders the GUI preview every 4th frame while still sending OSC every frame, reducing UI overhead.",
@@ -1100,6 +1101,47 @@ class App(tk.Tk):
         except Exception:
             pass
 
+    def _ensure_trt_cache(self, model_path: Path, fit: int, focal: float | None, max_persons: int) -> bool:
+        """Build TensorRT engine cache in a subprocess so ONNX Runtime does not hold the GUI GIL."""
+        trt_dir = (MODELS_DIR / "trt_cache" / model_path.stem) if fit else (MODELS_DIR / "trt_cache")
+        if trt_dir.exists() and any(trt_dir.glob("*.engine")):
+            return True
+
+        msg = "Building TensorRT engine cache (first run may take 1-2 min)..."
+        self.after(0, lambda: self.status.set(msg))
+        self.after(0, lambda: self._show_message(msg))
+
+        script = (
+            "import sys; "
+            f"sys.path.insert(0, {str(REPO_DIR)!r}); "
+            "from instanthmr.inference import InstantHMR; "
+            f"hmr = InstantHMR({str(model_path)!r}, device='tensorrt', focal={focal!r}, max_batch={max_persons}); "
+            f"hmr.warmup({max_persons})"
+        )
+        kwargs: dict = {
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.PIPE,
+            "text": True,
+        }
+        if sys.platform.startswith("win"):
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+
+        proc = subprocess.Popen([sys.executable, "-c", script], **kwargs)
+        while proc.poll() is None:
+            if self.stop_event.is_set():
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                return False
+            time.sleep(0.1)
+
+        if proc.returncode != 0:
+            err = (proc.stderr.read() if proc.stderr else "").strip()
+            raise RuntimeError(err.splitlines()[-1] if err else f"TensorRT cache build failed (exit {proc.returncode})")
+        return True
+
     def build_pipeline(self):
         from instanthmr import PosePipeline
         from instanthmr.detector import PersonDetector
@@ -1110,11 +1152,18 @@ class App(tk.Tk):
         pose_filter, strength = self._current_pose_filter()
         max_persons = int(self.max_persons.get())
 
-        hmr_key = (self.model.get(), int(self.fit.get()), self.device.get(), max_persons)
+        model_name = self.model.get()
+        fit_val = int(self.fit.get())
+        device = self.device.get()
+        hmr_key = (model_name, fit_val, device, max_persons)
         if self._cached_hmr is None or self._cached_hmr_key != hmr_key:
+            model_path = resolve_model(model_name, fit_val)
+            if device == "tensorrt":
+                if not self._ensure_trt_cache(model_path, fit_val, focal, max_persons):
+                    return None
             self._cached_hmr = InstantHMR(
-                resolve_model(self.model.get(), int(self.fit.get())),
-                device=self.device.get(), focal=focal, max_batch=max_persons,
+                model_path,
+                device=device, focal=focal, max_batch=max_persons,
             )
             self._cached_hmr.warmup(max_persons)
             self._cached_hmr_key = hmr_key
@@ -1163,7 +1212,7 @@ class App(tk.Tk):
             self.after(0, lambda e=e: self._fail(str(e)))
             self.after(0, self._stopped)
             return
-        if self.stop_event.is_set():
+        if pipeline is None or self.stop_event.is_set():
             self.after(0, self._stopped)
             return
         self.process = pipeline
