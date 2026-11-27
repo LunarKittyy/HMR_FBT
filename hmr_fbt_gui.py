@@ -11,6 +11,13 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import ttk
 
+# pythonw.exe on Windows leaves sys.stdout/sys.stderr as None; libraries such as
+# tqdm and huggingface_hub call .write() on them during model downloads/loading.
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
 ROOT_DIR = Path(__file__).resolve().parent
 MODELS_DIR = ROOT_DIR / "models"
 REPO_DIR = ROOT_DIR / "InstantHMR"
