@@ -1,10 +1,11 @@
 # HMR_FBT
 
 This was practically 100% vibe-coded, don't ask me question about this 'cause idk what's going on. Ask gemini because it wrote it.
->it works on my end
+>it works on my machine
 
 
 Live webcam full-body tracking for VRChat powered by [InstantHMR](InstantHMR/README.md) and RF-DETR, streaming 6-DOF tracker positions and rotations over VRChat OSC (`127.0.0.1:9000`).
+(using a kinect v2 as a camera, but you don't need to. it's just that it's the best webcam I currently have)
 
 ## Quick Start
 
