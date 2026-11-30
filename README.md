@@ -14,6 +14,7 @@ Live webcam full-body tracking for VRChat powered by [InstantHMR](InstantHMR/REA
 2. Click **Start Tracking**.
    - Model weights and TensorRT engine caches are stored locally inside `models/`.
 3. Enable OSC in VRChat, stand straight in view of your camera, and click **Calibrate Tilt, Scale & Depth** in the **Calibrate** tab.
+4. If trackers are rotated (yaw), you can use the offset tab to fix that, or look forward and enable head yaw alignment for a second.
 
 ## Building `HMR_FBT.exe` from Source
 
