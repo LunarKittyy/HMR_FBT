@@ -36,6 +36,11 @@ class PersonDetector:
             raise ValueError(f"unknown RF-DETR variant {variant!r}: choose one of {', '.join(VARIANTS)}")
         self.model = getattr(rfdetr, VARIANTS[variant])()
         if hasattr(self.model, "optimize_for_inference"):   # rfdetr < 1.10
+        if hasattr(self.model, "inference"):                # rfdetr >= 1.10
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                self.model = self.model.inference()
+        elif hasattr(self.model, "optimize_for_inference"): # rfdetr < 1.10
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 self.model.optimize_for_inference()
