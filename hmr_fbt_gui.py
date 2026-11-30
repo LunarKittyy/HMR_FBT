@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -14,10 +15,47 @@ from tkinter import ttk
 
 # pythonw.exe on Windows leaves sys.stdout/sys.stderr as None; libraries such as
 # tqdm and huggingface_hub call .write() on them during model downloads/loading.
-if sys.stdout is None:
-    sys.stdout = open(os.devnull, "w", encoding="utf-8")
-if sys.stderr is None:
-    sys.stderr = open(os.devnull, "w", encoding="utf-8")
+_CONSOLE_QUEUE: queue.Queue[str] = queue.Queue(maxsize=4096)
+
+
+class _ConsoleStream:
+    """Thread-safe stream tee that forwards stdout/stderr to the GUI console."""
+
+    def __init__(self, orig) -> None:
+        self._orig = orig
+        self.encoding = getattr(orig, "encoding", "utf-8") or "utf-8"
+
+    def write(self, data: str) -> int:
+        if not data:
+            return 0
+        if self._orig is not None:
+            try:
+                self._orig.write(data)
+            except Exception:
+                pass
+        try:
+            _CONSOLE_QUEUE.put_nowait(data)
+        except queue.Full:
+            try:
+                _CONSOLE_QUEUE.get_nowait()
+                _CONSOLE_QUEUE.put_nowait(data)
+            except Exception:
+                pass
+        return len(data)
+
+    def flush(self) -> None:
+        if self._orig is not None:
+            try:
+                self._orig.flush()
+            except Exception:
+                pass
+
+    def isatty(self) -> bool:
+        return False
+
+
+sys.stdout = _ConsoleStream(sys.stdout)
+sys.stderr = _ConsoleStream(sys.stderr)
 
 ROOT_DIR = Path(__file__).resolve().parent
 MODELS_DIR = ROOT_DIR / "models"
@@ -416,6 +454,11 @@ class App(tk.Tk):
         for cv in (c_track, c_cal, c_off, c_adv):
             cv.configure(scrollregion=cv.bbox("all"))
 
+        tab_console = tk.Frame(nb, bg=SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        nb.add(tab_console, text="Console")
+        self._build_console_tab(tab_console)
+        self.after(100, self._poll_console_logs)
+
         def _sash_start(e):
             sash.grab_set()
             sash.bind("<B1-Motion>", _sash_move)
@@ -538,6 +581,59 @@ class App(tk.Tk):
             status_bar, textvariable=self.status, bg=SURFACE, fg=MUTED,
             font=("Segoe UI", 9), anchor="w",
         ).pack(side="left", padx=18, pady=6)
+
+    def _build_console_tab(self, parent: tk.Frame) -> None:
+        toolbar = tk.Frame(parent, bg=SURFACE)
+        toolbar.pack(fill="x", padx=8, pady=(8, 4))
+
+        self._console_autoscroll = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            toolbar, text="Auto-scroll", variable=self._console_autoscroll
+        ).pack(side="left")
+
+        def _clear():
+            self._console_text.configure(state="normal")
+            self._console_text.delete("1.0", "end")
+            self._console_text.configure(state="disabled")
+
+        ttk.Button(toolbar, text="Clear", command=_clear).pack(side="right")
+
+        text_wrap = tk.Frame(parent, bg=BG)
+        text_wrap.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+
+        sb = ttk.Scrollbar(text_wrap, orient="vertical")
+        self._console_text = tk.Text(
+            text_wrap,
+            bg=BG,
+            fg=TEXT,
+            insertbackground=TEXT,
+            relief="flat",
+            font=("Consolas", 9),
+            wrap="word",
+            state="disabled",
+            yscrollcommand=sb.set,
+        )
+        sb.configure(command=self._console_text.yview)
+        self._console_text.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+
+    def _poll_console_logs(self) -> None:
+        chunks = []
+        while True:
+            try:
+                chunks.append(_CONSOLE_QUEUE.get_nowait())
+            except queue.Empty:
+                break
+        if chunks:
+            self._console_text.configure(state="normal")
+            self._console_text.insert("end", "".join(chunks))
+            line_count = int(self._console_text.index("end-1c").split(".")[0])
+            if line_count > 5000:
+                self._console_text.delete("1.0", f"{line_count - 5000}.0")
+            self._console_text.configure(state="disabled")
+            if self._console_autoscroll.get():
+                self._console_text.see("end")
+        self.after(100, self._poll_console_logs)
 
     def _build_tracking_tab(self, parent: tk.Frame) -> None:
         f = _TabForm(parent)
@@ -1114,19 +1210,41 @@ class App(tk.Tk):
         script = (
             "import sys; "
             f"sys.path.insert(0, {str(REPO_DIR)!r}); "
+            "import onnxruntime as ort; "
+            "ort.set_default_logger_severity(0); "
             "from instanthmr.inference import InstantHMR; "
+            "print('[TensorRT] Initializing ONNX Runtime session...', flush=True); "
             f"hmr = InstantHMR({str(model_path)!r}, device='tensorrt', focal={focal!r}, max_batch={max_persons}); "
-            f"hmr.warmup({max_persons})"
+            "print('[TensorRT] Warming up / building engine cache...', flush=True); "
+            f"hmr.warmup({max_persons}); "
+            "print('[TensorRT] Engine cache ready.', flush=True)"
         )
+        env = os.environ.copy()
+        env["PYTHONUNBUFFERED"] = "1"
         kwargs: dict = {
-            "stdout": subprocess.DEVNULL,
-            "stderr": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
             "text": True,
+            "bufsize": 1,
+            "env": env,
         }
         if sys.platform.startswith("win"):
             kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
 
+        print(f"[TensorRT] {msg}", flush=True)
         proc = subprocess.Popen([sys.executable, "-c", script], **kwargs)
+        output_lines: list[str] = []
+
+        def _drain_output() -> None:
+            if proc.stdout is None:
+                return
+            for line in proc.stdout:
+                output_lines.append(line)
+                print(line, end="", flush=True)
+
+        reader = threading.Thread(target=_drain_output, daemon=True)
+        reader.start()
+
         while proc.poll() is None:
             if self.stop_event.is_set():
                 proc.terminate()
@@ -1137,8 +1255,9 @@ class App(tk.Tk):
                 return False
             time.sleep(0.1)
 
+        reader.join(timeout=2)
         if proc.returncode != 0:
-            err = (proc.stderr.read() if proc.stderr else "").strip()
+            err = "".join(output_lines).strip()
             raise RuntimeError(err.splitlines()[-1] if err else f"TensorRT cache build failed (exit {proc.returncode})")
         return True
 

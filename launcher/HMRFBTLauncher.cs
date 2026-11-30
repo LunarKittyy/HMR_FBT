@@ -134,10 +134,10 @@ namespace HMRFBTLauncher
                 Console.WriteLine("[1/3] Virtual environment found.");
             }
 
-            Console.WriteLine("[2/3] Installing PyTorch (CUDA 12.6)...");
+            Console.WriteLine("[2/3] Installing PyTorch (CUDA 12.8)...");
             RunCommand(
                 uvExe,
-                "pip install --python \"" + pythonExe + "\" torch torchvision --index-url https://download.pytorch.org/whl/cu126",
+                "pip install --python \"" + pythonExe + "\" torch torchvision --index-url https://download.pytorch.org/whl/cu128",
                 baseDir);
 
             string reqFile = Path.Combine(baseDir, "requirements.txt");
