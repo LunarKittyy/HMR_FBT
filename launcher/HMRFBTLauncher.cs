@@ -19,6 +19,15 @@ namespace HMRFBTLauncher
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool FreeConsole();
 
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetConsoleWindow();
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        private static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+
         [STAThread]
         private static int Main()
         {
@@ -50,9 +59,20 @@ namespace HMRFBTLauncher
                 try
                 {
                     RunSetup(baseDir, venvDir, pythonExe);
-                    File.WriteAllText(readyMarker, DateTime.UtcNow.ToString("o"));
                     Console.WriteLine();
-                    Console.WriteLine("Setup complete. Launching HMR_FBT...");
+                    Console.WriteLine("[4/4] Launching HMR_FBT GUI (waiting for window)...");
+
+                    if (!LaunchAndWaitForGui(pythonwExe, guiScript, baseDir))
+                    {
+                        Console.WriteLine("Press any key to exit...");
+                        try { Console.ReadKey(true); } catch { }
+                        return 1;
+                    }
+
+                    File.WriteAllText(readyMarker, DateTime.UtcNow.ToString("o"));
+                    Console.WriteLine("HMR_FBT GUI is running!");
+                    System.Threading.Thread.Sleep(800);
+                    return 0;
                 }
                 catch (Exception ex)
                 {
@@ -64,6 +84,11 @@ namespace HMRFBTLauncher
                 }
                 finally
                 {
+                    IntPtr consoleWnd = GetConsoleWindow();
+                    if (consoleWnd != IntPtr.Zero)
+                    {
+                        ShowWindow(consoleWnd, 0);
+                    }
                     FreeConsole();
                 }
             }
@@ -217,6 +242,50 @@ namespace HMRFBTLauncher
                         string.Format("Command failed (exit code {0}): {1} {2}", proc.ExitCode, fileName, arguments));
                 }
             }
+        }
+
+        private static bool LaunchAndWaitForGui(string pythonwExe, string guiScript, string workingDir)
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = pythonwExe,
+                Arguments = "\"" + guiScript + "\"",
+                WorkingDirectory = workingDir,
+                UseShellExecute = false
+            };
+
+            Process proc = Process.Start(psi);
+            if (proc == null)
+            {
+                Console.WriteLine("Failed to start HMR_FBT GUI process.");
+                return false;
+            }
+
+            var sw = Stopwatch.StartNew();
+            int dots = 0;
+            while (!proc.HasExited)
+            {
+                if (FindWindow(null, "HMR_FBT") != IntPtr.Zero)
+                {
+                    Console.WriteLine();
+                    return true;
+                }
+
+                if (sw.Elapsed.TotalSeconds > 60)
+                {
+                    Console.WriteLine();
+                    Console.WriteLine("GUI is still starting in the background...");
+                    return true;
+                }
+
+                dots = (dots + 1) % 4;
+                Console.Write("\rWaiting for GUI window" + new string('.', dots) + new string(' ', 3 - dots));
+                System.Threading.Thread.Sleep(500);
+            }
+
+            Console.WriteLine();
+            Console.WriteLine("HMR_FBT GUI exited unexpectedly (exit code " + proc.ExitCode + ").");
+            return false;
         }
     }
 }
