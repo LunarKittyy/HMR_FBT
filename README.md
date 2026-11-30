@@ -4,7 +4,7 @@ This was practically 100% vibe-coded, don't ask me question about this 'cause id
 >it works on my machine
 
 
-Live webcam full-body tracking for VRChat powered by [InstantHMR](InstantHMR/README.md) and RF-DETR, streaming 6-DOF tracker positions and rotations over VRChat OSC (`127.0.0.1:9000`).
+Live webcam full-body tracking for VR powered by [InstantHMR](InstantHMR/README.md) and RF-DETR, streaming 6-DOF tracker positions and rotations over OSC (`127.0.0.1:9000`).
 (using a kinect v2 as a camera, but you don't need to. it's just that it's the best webcam I currently have)
 
 ## Quick Start
@@ -13,7 +13,7 @@ Live webcam full-body tracking for VRChat powered by [InstantHMR](InstantHMR/REA
    - On first launch, it automatically downloads `uv`, sets up an isolated Python 3.12 virtual environment in `.venv/`, and installs all required dependencies (no pre-installed Python needed).
 2. Click **Start Tracking**.
    - Model weights and TensorRT engine caches are stored locally inside `models/`.
-3. Enable OSC in VRChat, stand straight in view of your camera, and click **Calibrate Tilt, Scale & Depth** in the **Calibrate** tab.
+3. Enable OSC, stand straight in view of your camera, and click **Calibrate Tilt, Scale & Depth** in the **Calibrate** tab.
 4. If trackers are rotated (yaw), you can use the offset tab to fix that, or look forward and enable head yaw alignment for a second.
 
 ## Building `HMR_FBT.exe` from Source
