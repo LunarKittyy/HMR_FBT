@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
@@ -41,6 +42,36 @@ namespace HMRFBTLauncher
 
         [DllImport("user32.dll", CharSet = CharSet.Auto)]
         private static extern int GetWindowTextLength(IntPtr hWnd);
+
+        private const uint TH32CS_SNAPPROCESS = 0x00000002;
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+        private struct PROCESSENTRY32
+        {
+            public uint dwSize;
+            public uint cntUsage;
+            public uint th32ProcessID;
+            public IntPtr th32DefaultHeapID;
+            public uint th32ModuleID;
+            public uint cntThreads;
+            public uint th32ParentProcessID;
+            public int pcPriClassBase;
+            public uint dwFlags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+            public string szExeFile;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Auto)]
+        private static extern bool Process32First(IntPtr hSnapshot, ref PROCESSENTRY32 lppe);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Auto)]
+        private static extern bool Process32Next(IntPtr hSnapshot, ref PROCESSENTRY32 lppe);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr hObject);
 
         [STAThread]
         private static int Main()
@@ -302,14 +333,62 @@ namespace HMRFBTLauncher
             return false;
         }
 
+        private static HashSet<uint> GetProcessTreePids(uint rootPid)
+        {
+            var pids = new HashSet<uint> { rootPid };
+            IntPtr snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if (snapshot == IntPtr.Zero || snapshot == new IntPtr(-1))
+            {
+                return pids;
+            }
+
+            try
+            {
+                var relations = new List<KeyValuePair<uint, uint>>();
+                var entry = new PROCESSENTRY32
+                {
+                    dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32))
+                };
+
+                if (Process32First(snapshot, ref entry))
+                {
+                    do
+                    {
+                        relations.Add(new KeyValuePair<uint, uint>(
+                            entry.th32ProcessID, entry.th32ParentProcessID));
+                    } while (Process32Next(snapshot, ref entry));
+                }
+
+                bool added;
+                do
+                {
+                    added = false;
+                    foreach (var rel in relations)
+                    {
+                        if (pids.Contains(rel.Value) && pids.Add(rel.Key))
+                        {
+                            added = true;
+                        }
+                    }
+                } while (added);
+            }
+            finally
+            {
+                CloseHandle(snapshot);
+            }
+
+            return pids;
+        }
+
         private static bool HasGuiWindow(uint pid)
         {
+            HashSet<uint> treePids = GetProcessTreePids(pid);
             bool found = false;
             EnumWindows((hWnd, lParam) =>
             {
                 uint windowPid;
                 GetWindowThreadProcessId(hWnd, out windowPid);
-                if (windowPid != pid || !IsWindowVisible(hWnd))
+                if (!treePids.Contains(windowPid) || !IsWindowVisible(hWnd))
                 {
                     return true;
                 }
