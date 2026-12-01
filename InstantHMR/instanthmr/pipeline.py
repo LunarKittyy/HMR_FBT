@@ -24,6 +24,30 @@ class FrameResult:
     hmr_ms: float
 
 
+def _stabilize_boxes(prev_boxes: np.ndarray, next_boxes: np.ndarray) -> np.ndarray:
+    """Deadband + damped EMA on (cx, cy, w, h) so skeleton-following crops stay sub-pixel steady."""
+    p_cx = 0.5 * (prev_boxes[:, 0] + prev_boxes[:, 2])
+    p_cy = 0.5 * (prev_boxes[:, 1] + prev_boxes[:, 3])
+    p_w = prev_boxes[:, 2] - prev_boxes[:, 0]
+    p_h = prev_boxes[:, 3] - prev_boxes[:, 1]
+
+    n_cx = 0.5 * (next_boxes[:, 0] + next_boxes[:, 2])
+    n_cy = 0.5 * (next_boxes[:, 1] + next_boxes[:, 3])
+    n_w = next_boxes[:, 2] - next_boxes[:, 0]
+    n_h = next_boxes[:, 3] - next_boxes[:, 1]
+
+    dc = np.hypot(n_cx - p_cx, n_cy - p_cy)
+    ds = np.maximum(np.abs(n_w - p_w), np.abs(n_h - p_h))
+    ac = np.clip((dc - 1.5) / 12.0, 0.0, 0.40)
+    as_ = np.clip((ds - 2.0) / 20.0, 0.0, 0.25)
+
+    cx = p_cx + ac * (n_cx - p_cx)
+    cy = p_cy + ac * (n_cy - p_cy)
+    bw = p_w + as_ * (n_w - p_w)
+    bh = p_h + as_ * (n_h - p_h)
+    return np.stack([cx - 0.5 * bw, cy - 0.5 * bh, cx + 0.5 * bw, cy + 0.5 * bh], axis=1).astype(np.float32)
+
+
 def keypoint_box(joints_2d: np.ndarray, w: int, h: int, pad: float = 0.15) -> np.ndarray:
     """A detector-like box from a person's 2D keypoints: their extent padded by `pad` of its size per side (the
     ground-truth box convention: on 3DPW the box's long side is 1.30x the keypoints' extent), shrunk to a
@@ -175,11 +199,8 @@ class PosePipeline:
         t2 = time.perf_counter()
         h, w = image_rgb.shape[:2]
         kpt_boxes = np.array([keypoint_box(p.joints_2d, w, h) for p in persons], np.float32).reshape(-1, 4)
-        if self.async_detector and len(kpt_boxes) == len(self._boxes) and len(kpt_boxes) > 0:
-            # Deadband + EMA on keypoint-box tracking to eliminate frame-to-frame box jitter
-            delta = np.abs(kpt_boxes - self._boxes).max(axis=1, keepdims=True)
-            blend = np.where(delta < 3.0, 0.10, 0.35).astype(np.float32)
-            self._boxes = blend * kpt_boxes + (1.0 - blend) * self._boxes
+        if len(kpt_boxes) == len(self._boxes) and len(kpt_boxes) > 0:
+            self._boxes = _stabilize_boxes(self._boxes, kpt_boxes)
         else:
             self._boxes = kpt_boxes
         self._frame += 1

@@ -300,6 +300,7 @@ class VRChatOSCStreamer:
         self.client = SimpleUDPClient(host, port)
         self._prev_pos: dict[str, np.ndarray] = {}
         self._vel: dict[str, np.ndarray] = {}
+        self._acc: dict[str, np.ndarray] = {}
         self._prev_ts: float | None = None
         self._dz_pos: dict[str, np.ndarray] = {}
         self._dz_rot: dict[str, np.ndarray] = {}
@@ -331,24 +332,38 @@ class VRChatOSCStreamer:
         self._dz_rot[key] = out
         return out.tolist()
 
-    def _predict(self, trackers: dict[str, np.ndarray], ts: float, lead_ms: float) -> dict[str, np.ndarray]:
+    def _predict(self, trackers: dict[str, np.ndarray], ts: float, lead_ms: float, accel_strength: float = 0.0) -> dict[str, np.ndarray]:
         if lead_ms <= 0.0:
             self._prev_ts = ts
             self._prev_pos.clear()
             self._vel.clear()
+            self._acc.clear()
             return trackers
         dt = (ts - self._prev_ts) if (self._prev_ts is not None and ts > self._prev_ts) else 0.0
         self._prev_ts = ts
         lead_s = min(0.05, max(0.0, lead_ms / 1000.0))
+        acc_k = max(0.0, min(2.0, float(accel_strength)))
         out = dict(trackers)
         for k in ("head", "hips", "chest", "left_foot", "right_foot", "left_knee", "right_knee", "left_elbow", "right_elbow"):
             pos = trackers[k]
             if dt > 1e-4 and dt < 0.25 and k in self._prev_pos:
                 inst_v = (pos - self._prev_pos[k]) / dt
-                v = 0.4 * inst_v + 0.6 * self._vel.get(k, inst_v)
+                had_vel = k in self._vel
+                prev_v = self._vel.get(k, inst_v)
+                v = 0.4 * inst_v + 0.6 * prev_v
                 self._vel[k] = v
-                if float(np.linalg.norm(v)) > 0.05:
-                    out[k] = pos + np.clip(v * lead_s, -0.15, 0.15)
+                if acc_k > 0.0 and had_vel:
+                    inst_a = np.clip((v - prev_v) / dt, -15.0, 15.0)
+                    a = 0.3 * inst_a + 0.7 * self._acc.get(k, np.zeros(3, np.float32))
+                    self._acc[k] = a
+                else:
+                    a = np.zeros(3, np.float32)
+                speed = float(np.linalg.norm(v))
+                amag = float(np.linalg.norm(a))
+                gate = max(min(1.0, (speed - 0.08) / 0.18), min(1.0, (amag - 0.6) / 1.2), 0.0)
+                if gate > 0.0:
+                    delta = (v * lead_s + 0.5 * a * (lead_s * lead_s) * acc_k) * gate
+                    out[k] = pos + np.clip(delta, -0.15, 0.15)
             self._prev_pos[k] = pos.copy()
         return out
 
@@ -365,15 +380,23 @@ class VRChatOSCStreamer:
         chest: bool = True,
         elbows: bool = False,
         lead_ms: float = 0.0,
+        accel_strength: float = 0.0,
         timestamp: float | None = None,
         offsets: dict[str, tuple[float, float, float, float, float, float]] | None = None,
         deadzone_cm: float = 0.0,
+        deadzone_px: float = 0.0,
+        focal_px: float = 1081.37,
     ) -> None:
         if lead_ms > 0.0 and timestamp is not None:
-            trackers = self._predict(trackers, timestamp, lead_ms)
+            trackers = self._predict(trackers, timestamp, lead_ms, accel_strength=accel_strength)
         off = offsets or {}
-        dz_m = max(0.0, float(deadzone_cm)) / 100.0
-        dz_deg = max(0.0, float(deadzone_cm)) * 1.5
+        if deadzone_px > 0.0:
+            approx_depth = max(1.5, float(np.linalg.norm(trackers["hips"])))
+            dz_m = float(deadzone_px) * approx_depth / max(200.0, float(focal_px))
+            dz_deg = float(deadzone_px) * 0.4
+        else:
+            dz_m = max(0.0, float(deadzone_cm)) / 100.0
+            dz_deg = max(0.0, float(deadzone_cm)) * 1.5
 
         def _pos(key):
             return self._deadzone_pos(key, _apply_pos_off(trackers[key], off.get(key)), dz_m)

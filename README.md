@@ -20,12 +20,12 @@ Roadmap
     <tr>
       <td><b>General GPU support with DirectML</b></td>
       <td align="center"><code>Medium</code></td>
-      <td>⚪ Not started</td>
+      <td>🟡 Started</td>
     </tr>
     <tr>
       <td><b>AMD NPU support</b></td>
       <td align="center"><code>High</code></td>
-      <td>🟡 Started</td>
+      <td>❌ PITA to install</td>
     </tr>
     <tr>
       <td><b>Phone NPU support</b></td>
@@ -40,7 +40,7 @@ Roadmap
     <tr>
       <td><b>Resolve jitter</b></td>
       <td align="center"><code>Low</code></td>
-      <td>⚪ Not started</td>
+      <td>🟡 Good enough</td>
     </tr>
     <tr>
       <td><b>Better GUI</b></td>

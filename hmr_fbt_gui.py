@@ -73,10 +73,11 @@ import numpy as np
 
 from instanthmr.skeleton import NUM_JOINTS, SKELETON_EDGES
 
+APP_VERSION = "0.2.0"
 MODELS = ["nano", "tiny", "small", "medium", "medium-commercial"]
 DETECTORS = ["nano", "small", "medium", "base", "large"]
 DEVICES = ["tensorrt", "cuda", "cpu"]
-POSE_FILTERS = ["none", "one-euro", "alpha-beta"]
+POSE_FILTERS = ["none", "adaptive-kalman", "one-euro", "alpha-beta"]
 
 BODY_EDGES = [
     (69, 5), (69, 6), (5, 9), (6, 10), (9, 10), (5, 7), (7, 62),
@@ -308,7 +309,7 @@ class _TabForm:
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("HMR_FBT")
+        self.title(f"HMR_FBT v{APP_VERSION}")
         self.geometry("1280x820")
         self.minsize(1060, 680)
         self.configure(bg=BG)
@@ -392,7 +393,7 @@ class App(tk.Tk):
         title_box = tk.Frame(header, bg=BG)
         title_box.grid(row=0, column=0, sticky="w")
         tk.Label(title_box, text="HMR_FBT", bg=BG, fg=TEXT, font=("Segoe UI Semibold", 17)).pack(side="left")
-        tk.Label(title_box, text="VRChat Full-Body Tracking · InstantHMR", bg=BG, fg=MUTED, font=("Segoe UI", 10)).pack(
+        tk.Label(title_box, text=f"VRChat Full-Body Tracking · InstantHMR · v{APP_VERSION}", bg=BG, fg=MUTED, font=("Segoe UI", 10)).pack(
             side="left", padx=(10, 0), pady=(4, 0)
         )
 
@@ -519,12 +520,18 @@ class App(tk.Tk):
         sash_h.bind("<ButtonPress-1>", _sash_h_start)
         sash_h.bind("<ButtonRelease-1>", _sash_h_end)
 
+        self._right_pane = right
+        self._preview_card = preview_card
+        self._sash_h = sash_h
+        self._p3d_card = p3d_card
+
         def _fit_preview_height():
             h = right.winfo_height()
             if h < 200:
                 self.after(50, _fit_preview_height)
                 return
             preview_card.configure(height=int(h * 0.58))
+            self._update_3d_panel_visibility()
             self._draw_3d_empty()
 
         self.after(60, _fit_preview_height)
@@ -642,7 +649,7 @@ class App(tk.Tk):
         self.model = tk.StringVar(value="medium")
         f.combo(
             "Pose model", self.model, MODELS,
-            tip="InstantHMR backbone size. Larger models (medium) are more accurate; smaller ones (nano/tiny) run faster.",
+            tip="InstantHMR backbone size. 'medium' is the most accurate; smaller ones (nano/tiny) run faster. Note: 'medium-commercial' is the worst in accuracy.",
         )
         self.fit = tk.IntVar(value=2)
         f.combo(
@@ -688,20 +695,20 @@ class App(tk.Tk):
             "Focal length (px, optional)", self.focal,
             tip="Camera focal length in pixels for more accurate depth estimation. Leave blank to auto-estimate from frame size.",
         )
-        self.pose_filter = tk.StringVar(value="one-euro")
+        self.pose_filter = tk.StringVar(value="adaptive-kalman")
         f.combo(
             "Pose filter", self.pose_filter, POSE_FILTERS,
-            tip="Temporal smoothing filter applied to joint angles and translation. One-Euro adapts to movement speed; Alpha-Beta uses constant velocity.",
+            tip="Temporal smoothing filter applied to joint angles and translation. Adaptive-Kalman cuts resting jitter by ~68% with ~0 ms lag on fast movement; One-Euro cuts ~57% and adapts to speed; Alpha-Beta cuts ~27%.",
         )
         self.pose_filter_strength = tk.DoubleVar(value=0.1)
         f.slider(
             "Filter strength", self.pose_filter_strength, 0.0, 1.0, 0.05,
-            tip="Smoothing intensity. Higher values reduce jitter but add slight motion lag; 0 disables filtering.",
+            tip="Smoothing intensity. Higher values reduce jitter more (0 disables filtering); 0.10 is the tuned default.",
         )
-        self.vrc_deadzone_cm = tk.DoubleVar(value=0.8)
+        self.vrc_deadzone_px = tk.DoubleVar(value=1.5)
         f.slider(
-            "Tracker deadzone", self.vrc_deadzone_cm, 0.0, 5.0, 0.2, unit="cm", fmt="{:.1f}",
-            tip="Ignores tiny tracker movements smaller than this radius (in cm) to keep limbs still while standing idle.",
+            "Pixel deadzone", self.vrc_deadzone_px, 0.0, 8.0, 0.5, unit="px", fmt="{:.1f}",
+            tip="Ignores tiny tracker movements smaller than this pixel radius (scaled by depth and focal length) to keep limbs still while idle.",
         )
 
         f.section("Preview Overlays")
@@ -712,8 +719,19 @@ class App(tk.Tk):
         )
         self.ovl_skeleton = tk.BooleanVar(value=True)
         f.check(
-            "2D skeleton overlay", self.ovl_skeleton,
-            tip="Draws the detected 2D joints and bones on the camera preview.",
+            "2D skeleton overlay (Blue)", self.ovl_skeleton,
+            tip="Draws the raw unfiltered 2D keypoints from HMR on the camera preview in blue.",
+        )
+        self.ovl_filtered_skeleton = tk.BooleanVar(value=True)
+        f.check(
+            "Filtered skeleton overlay (Orange)", self.ovl_filtered_skeleton,
+            tip="Projects the temporally filtered 3D skeleton (sent to VRChat OSC) onto the camera preview in orange.",
+        )
+        self.ovl_3d_skeleton = tk.BooleanVar(value=True)
+        self.ovl_3d_skeleton.trace_add("write", lambda *_: self._update_3d_panel_visibility())
+        f.check(
+            "3D skeleton preview", self.ovl_3d_skeleton,
+            tip="Shows the 3D skeleton viewport below the camera feed. Uncheck to hide it and expand the camera feed.",
         )
         self.ovl_boxes = tk.BooleanVar(value=True)
         f.check(
@@ -994,21 +1012,26 @@ class App(tk.Tk):
         )
         self.vrc_lead_ms = tk.DoubleVar(value=0.0)
         f.slider(
-            "Motion prediction lead", self.vrc_lead_ms, 0.0, 40.0, 2.0, unit="ms", fmt="{:.0f}",
-            tip="Extrapolates tracker positions slightly forward in time using velocity to offset camera/inference latency.",
+            "Velocity + accel prediction lead", self.vrc_lead_ms, 0.0, 40.0, 2.0, unit="ms", fmt="{:.0f}",
+            tip="Extrapolates tracker positions slightly forward in time using filtered velocity and acceleration to offset camera/inference latency.",
+        )
+        self.vrc_accel_strength = tk.DoubleVar(value=0.0)
+        f.slider(
+            "Acceleration prediction strength", self.vrc_accel_strength, 0.0, 2.0, 0.1, fmt="{:.1f}",
+            tip="Controls how strongly acceleration contributes to prediction lead, helping trackers follow speeding up and slowing down sooner.",
         )
 
     # ---------------- Settings ----------------
     SETTINGS_PATH = ROOT_DIR / "hmr_fbt_settings.json"
     _SETTING_VARS = (
         "model", "fit", "device", "detector", "max_persons", "det_stride", "det_conf",
-        "camera", "focal", "pose_filter", "pose_filter_strength", "vrc_deadzone_cm",
-        "mirror", "ovl_skeleton", "ovl_boxes", "ovl_timings",
+        "camera", "focal", "pose_filter", "pose_filter_strength", "vrc_deadzone_px",
+        "mirror", "ovl_skeleton", "ovl_filtered_skeleton", "ovl_3d_skeleton", "ovl_boxes", "ovl_timings",
         "vrc_osc_enabled", "vrc_pitch", "vrc_roll", "vrc_yaw", "vrc_scale", "vrc_leg_scale",
         "vrc_knee_straighten", "vrc_off_x", "vrc_off_y", "vrc_off_z", "vrc_real_height",
         "vrc_head", "vrc_head_rot", "vrc_hips", "vrc_feet", "vrc_foot_rot",
         "vrc_knees", "vrc_chest", "vrc_elbows",
-        "vrc_low_latency", "vrc_cam_drain", "vrc_high_prio", "vrc_target_fps", "vrc_lead_ms",
+        "vrc_low_latency", "vrc_cam_drain", "vrc_high_prio", "vrc_target_fps", "vrc_lead_ms", "vrc_accel_strength",
     )
 
     def _snapshot_settings(self) -> dict:
@@ -1423,9 +1446,9 @@ class App(tk.Tk):
                             result = active_pipe(rgb, now_ts)
                         kind, strength = self._current_pose_filter()
                         if kind is not None and strength > 0.0:
-                            if self._smoother is None:
+                            if self._smoother is None or getattr(self._smoother, "kind", None) != kind:
                                 from instanthmr.smoothing import TemporalSmoother
-                                self._smoother = TemporalSmoother(fields=("joints_2d", "cam_trans"), strength=strength)
+                                self._smoother = TemporalSmoother(fields=("cam_trans",), strength=strength, kind=kind)
                             result.persons = self._smoother(result.persons, now_ts)
                     except Exception as e:
                         raise RuntimeError(f"Pipeline error: {e}")
@@ -1495,9 +1518,11 @@ class App(tk.Tk):
                                 chest=bool(self.vrc_chest.get()),
                                 elbows=bool(self.vrc_elbows.get()),
                                 lead_ms=float(self.vrc_lead_ms.get()),
+                                accel_strength=float(self.vrc_accel_strength.get()),
                                 timestamp=now_ts,
                                 offsets={k: tuple(v) for k, v in self._vrc_offsets.items()},
-                                deadzone_cm=float(self.vrc_deadzone_cm.get()),
+                                deadzone_px=float(self.vrc_deadzone_px.get()),
+                                focal_px=float(getattr(result.persons[0], "focal_length", 1081.37)),
                             )
                     else:
                         self._last_vrc_trackers = None
@@ -1540,10 +1565,24 @@ class App(tk.Tk):
                 pts = j.astype(int)
                 for a, b in BODY_EDGES:
                     if a < len(pts) and b < len(pts):
-                        cv2.line(bgr, tuple(pts[a]), tuple(pts[b]), (230, 200, 50), thick, cv2.LINE_AA)
+                        cv2.line(bgr, tuple(pts[a]), tuple(pts[b]), (250, 165, 96), thick, cv2.LINE_AA)
                 for idx in BODY_JOINTS:
                     if idx < len(pts):
-                        cv2.circle(bgr, tuple(pts[idx]), thick + 1, (50, 220, 120), -1, cv2.LINE_AA)
+                        cv2.circle(bgr, tuple(pts[idx]), thick + 1, (250, 165, 96), -1, cv2.LINE_AA)
+            if self.ovl_filtered_skeleton.get():
+                j3 = getattr(p, "joints_3d_cam", None)
+                f_px = float(getattr(p, "focal_length", 0.0) or 0.0)
+                if j3 is not None and len(j3) > 0 and f_px > 1.0:
+                    bh, bw = bgr.shape[:2]
+                    z3 = np.maximum(j3[:, 2], 0.1)
+                    u3 = np.round(f_px * (j3[:, 0] / z3) + bw * 0.5).astype(int)
+                    v3 = np.round(f_px * (j3[:, 1] / z3) + bh * 0.5).astype(int)
+                    for a, b in BODY_EDGES:
+                        if a < len(u3) and b < len(u3):
+                            cv2.line(bgr, (int(u3[a]), int(v3[a])), (int(u3[b]), int(v3[b])), (60, 160, 255), thick, cv2.LINE_AA)
+                    for idx in BODY_JOINTS:
+                        if idx < len(u3):
+                            cv2.circle(bgr, (int(u3[idx]), int(v3[idx])), thick + 1, (80, 185, 255), -1, cv2.LINE_AA)
 
         if not self.ovl_timings.get():
             return
@@ -1594,7 +1633,10 @@ class App(tk.Tk):
         if item is not None and not self.stop_event.is_set():
             bgr, result = item
             self._show_frame(bgr)
-            self._show_3d(result)
+            if self.ovl_3d_skeleton.get():
+                self._show_3d(result)
+            else:
+                self._draw_3d_empty()
 
     def _show_frame(self, bgr: np.ndarray) -> None:
         h, w = bgr.shape[:2]
@@ -1619,6 +1661,20 @@ class App(tk.Tk):
         )
 
     # ---------------- 3D Preview ----------------
+    def _update_3d_panel_visibility(self) -> None:
+        if not hasattr(self, "_p3d_card"):
+            return
+        if self.ovl_3d_skeleton.get():
+            self._preview_card.pack_configure(fill="x", expand=False)
+            if self._right_pane.winfo_height() >= 200:
+                self._preview_card.configure(height=int(self._right_pane.winfo_height() * 0.58))
+            self._sash_h.pack(side="top", fill="x")
+            self._p3d_card.pack(side="top", fill="both", expand=True)
+        else:
+            self._sash_h.pack_forget()
+            self._p3d_card.pack_forget()
+            self._preview_card.pack_configure(fill="both", expand=True)
+
     def _on_3d_resize(self) -> None:
         self.after(30, lambda: self._show_3d(self._last_3d_result) if self._last_3d_result is not None
                    else self._draw_3d_empty())

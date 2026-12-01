@@ -251,15 +251,14 @@ class InstantHMR:
             cliff = [math.atan((cx - w / 2) / focal), math.atan((cy - h / 2) / focal), size / focal]
         else:
             cliff = [2 * cx / w - 1, 2 * cy / h - 1, size / max(w, h)]
-        side = size * CROP_EXPAND
-        ix1, iy1 = math.floor(cx - side / 2), math.floor(cy - side / 2)
-        ix2, iy2 = math.ceil(cx - side / 2 + side), math.ceil(cy - side / 2 + side)
+        side = max(1.0, size * CROP_EXPAND)
+        fx1, fy1 = cx - side / 2.0, cy - side / 2.0
         s = self.input_size
-        sx, sy = (ix2 - ix1) / s, (iy2 - iy1) / s
-        m = np.array([[sx, 0, ix1 + 0.5 * sx - 0.5], [0, sy, iy1 + 0.5 * sy - 0.5]], np.float64)
+        sc = side / s
+        m = np.array([[sc, 0.0, fx1 + 0.5 * sc - 0.5], [0.0, sc, fy1 + 0.5 * sc - 0.5]], np.float64)
         crop = cv2.warpAffine(image_rgb, m, (s, s), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
                               borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
-        return crop, np.asarray(cliff, np.float32), (float(ix1), float(iy1), float(ix2 - ix1), float(iy2 - iy1))
+        return crop, np.asarray(cliff, np.float32), (float(fx1), float(fy1), float(side), float(side))
 
 
 def _normalise(crop: np.ndarray) -> np.ndarray:

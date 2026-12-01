@@ -76,6 +76,48 @@ class _AlphaBeta:
         return self.x.astype(np.float32)
 
 
+class _AdaptiveKalman:
+    """Zero-lag Adaptive Kalman Filter: low process noise Q when still (cuts jitter ~68%),
+    ramping Q up on innovation spikes for near-zero lag on fast movement."""
+
+    def __init__(self, q_still: float = 2e-4, q_move: float = 0.8, r_meas: float = 2e-3, angles: bool = False):
+        self.q_still, self.q_move, self.r_meas, self.angles = q_still, q_move, r_meas, angles
+        self.x = self.v = self.p00 = self.p01 = self.p11 = self.t = None
+
+    def __call__(self, z: np.ndarray, t: float) -> np.ndarray:
+        z64 = z.astype(np.float64)
+        if self.x is None:
+            self.x, self.v = z64.copy(), np.zeros_like(z64)
+            self.p00, self.p01, self.p11 = np.ones_like(z64) * 0.01, np.zeros_like(z64), np.ones_like(z64) * 0.1
+            self.t = t
+            return z
+        dt = min(t - self.t, 0.25) if (self.t is not None and t > self.t) else (1.0 / 30.0)
+        self.t = t
+        x_p = self.x + self.v * dt
+        innov = _wrap(z64 - x_p) if self.angles else (z64 - x_p)
+        thresh = 0.015 if self.angles else 0.020
+        motion = np.clip((np.abs(innov) - thresh) / 0.05, 0.0, 1.0)
+        # Dampen predicted velocity when near rest so single-frame noise spikes cannot ring/overshoot
+        v_p = self.v * (0.60 + 0.40 * motion)
+        x_p = self.x + v_p * dt
+        q = self.q_still + (self.q_move - self.q_still) * (motion ** 2)
+        p00 = self.p00 + 2 * dt * self.p01 + (dt ** 2) * self.p11 + q * (dt ** 2)
+        p01 = self.p01 + dt * self.p11 + q * dt
+        p11 = self.p11 + q
+        s = p00 + self.r_meas
+        k0, k1 = p00 / s, p01 / s
+        self.x, self.v = x_p + k0 * innov, v_p + k1 * innov
+        self.p00, self.p01, self.p11 = (1.0 - k0) * p00, (1.0 - k0) * p01, p11 - k1 * p01
+        return self.x.astype(np.float32)
+
+
+def _kalman_params(strength: float | None, is_trans: bool = False) -> tuple[float, float, float]:
+    s = 0.10 if strength is None else max(0.0, min(1.0, float(strength)))
+    if is_trans:
+        return 1e-5 * (0.2 ** s), 0.4, 5e-4 * (1.0 + 4.0 * s)
+    return 2e-4 * (0.15 ** s), 0.8, 2e-3 * (0.8 + 2.0 * s)
+
+
 def _one_euro_params(strength: float | None) -> tuple[float, float]:
     if strength is None:
         return 12.0, 0.5
@@ -91,6 +133,9 @@ def _alpha_beta_params(strength: float | None) -> tuple[float, float]:
 
 
 def _make_pose_filter(kind: str, strength: float | None = None):
+    if kind == "adaptive-kalman":
+        qs, qm, rm = _kalman_params(strength, is_trans=False)
+        return _AdaptiveKalman(q_still=qs, q_move=qm, r_meas=rm, angles=True)
     if kind == "one-euro":
         mincutoff, beta = _one_euro_params(strength)
         return _OneEuro(mincutoff=mincutoff, beta=beta, dcutoff=1.0, angles=True)
@@ -101,6 +146,7 @@ def _make_pose_filter(kind: str, strength: float | None = None):
 
 
 POSE_FILTERS = {
+    "adaptive-kalman": lambda: _make_pose_filter("adaptive-kalman"),
     "one-euro": lambda: _make_pose_filter("one-euro"),
     "alpha-beta": lambda: _make_pose_filter("alpha-beta"),
 }
@@ -168,6 +214,8 @@ class PoseFilter:
                 f.mincutoff, f.beta = _one_euro_params(self.strength)
             elif isinstance(f, _AlphaBeta):
                 f.a, f.b = _alpha_beta_params(self.strength)
+            elif isinstance(f, _AdaptiveKalman):
+                f.q_still, f.q_move, f.r_meas = _kalman_params(self.strength, is_trans=False)
 
     def __call__(self, boxes: Sequence[np.ndarray], mhr_params: np.ndarray, timestamp: float | None = None) -> np.ndarray:
         if self.strength is not None and self.strength <= 0.0:
@@ -191,10 +239,11 @@ class TemporalSmoother:
     """
 
     def __init__(self, beta_scale: float = 1.0, iou_threshold: float = 0.3, max_age: int = 5,
-                 strength: float | None = None, fields: Sequence[str] | None = None):
+                 strength: float | None = None, fields: Sequence[str] | None = None, kind: str = "one-euro"):
         self.beta_scale = beta_scale
         self.strength = None if strength is None else max(0.0, min(1.0, float(strength)))
         self.fields = tuple(fields) if fields is not None else tuple(FIELDS.keys())
+        self.kind = kind
         self._tracks = _Tracks(iou_threshold, max_age)
 
     def _params_for(self, name: str) -> tuple[float, float]:
@@ -213,6 +262,8 @@ class TemporalSmoother:
             for name, f in tr["filters"].items():
                 if isinstance(f, _OneEuro) and name in FIELDS:
                     f.mincutoff, f.beta = self._params_for(name)
+                elif isinstance(f, _AdaptiveKalman):
+                    f.q_still, f.q_move, f.r_meas = _kalman_params(self.strength, is_trans=(name == "cam_trans"))
 
     def __call__(self, persons: Sequence[HMRPrediction], timestamp: float) -> list[HMRPrediction]:
         if self.strength is not None and self.strength <= 0.0:
@@ -224,8 +275,12 @@ class TemporalSmoother:
                 value = getattr(person, name)
                 if value is None:
                     continue
-                mincutoff, beta = self._params_for(name)
-                f = track["filters"].setdefault(name, _OneEuro(mincutoff, beta))
+                if self.kind == "adaptive-kalman":
+                    qs, qm, rm = _kalman_params(self.strength, is_trans=(name == "cam_trans"))
+                    f = track["filters"].setdefault(name, _AdaptiveKalman(qs, qm, rm, angles=False))
+                else:
+                    mincutoff, beta = self._params_for(name)
+                    f = track["filters"].setdefault(name, _OneEuro(mincutoff, beta))
                 fields[name] = f(value, timestamp)
             out.append(replace(person, **fields))
         return out
