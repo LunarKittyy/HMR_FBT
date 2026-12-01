@@ -421,6 +421,8 @@ class App(tk.Tk):
         self._last_vrc_trackers = None
         self._last_raw_joints = None
         self._calib_frames: list[np.ndarray] = []
+        self._calib_waiting_tpose = False
+        self._calib_prev_joints: np.ndarray | None = None
         self._calibrating = False
         self._calib_mode = "stand"
         self._osc_streamer = None
@@ -1272,12 +1274,16 @@ class App(tk.Tk):
             self.status.set("Start tracking first, then calibrate")
             return
         self._calib_frames = []
+        self._calib_prev_joints = None
         self._calib_mode = mode
-        self._calibrating = True
         if mode == "toes":
+            self._calib_waiting_tpose = False
+            self._calibrating = True
             self.status.set("Calibrating leg scale: touch hands to feet for 15 frames...")
         else:
-            self.status.set("Calibrating: stand straight / T-pose for 15 frames...")
+            self._calib_waiting_tpose = True
+            self._calibrating = False
+            self.status.set("Waiting for T-pose... Stand in view and hold both arms out")
 
     def _schedule_model_reload(self) -> None:
         if self.process is None or self._starting:
@@ -1667,8 +1673,21 @@ class App(tk.Tk):
                         raw_j = result.persons[0].joints_3d_cam
                         self._last_raw_joints = raw_j
 
-                        if self._calibrating:
+                        if self._calib_waiting_tpose:
+                            ok_tp, hint = _detect_tpose(raw_j, self._calib_prev_joints)
+                            self._calib_prev_joints = raw_j.copy()
+                            if ok_tp:
+                                self._calib_waiting_tpose = False
+                                self._calibrating = True
+                                self._calib_frames = []
+                                self.after(0, lambda: self.status.set("T-pose detected! Hold still (0/15)..."))
+                            elif frame_i % 8 == 0:
+                                self.after(0, lambda h=hint: self.status.set(f"Waiting for T-pose: {h}"))
+                        elif self._calibrating:
                             self._calib_frames.append(raw_j.copy())
+                            if self._calib_mode == "stand" and len(self._calib_frames) % 3 == 0:
+                                n_f = len(self._calib_frames)
+                                self.after(0, lambda n=n_f: self.status.set(f"Calibrating T-pose ({n}/15)..."))
                             if len(self._calib_frames) >= 15:
                                 frames = list(self._calib_frames)
                                 mode = self._calib_mode
@@ -2044,6 +2063,74 @@ def _open_camera(index: int):
             return cap
         cap.release()
     return cv2.VideoCapture(index)
+
+
+def _detect_tpose(
+    joints_3d_cam: np.ndarray,
+    prev_joints: np.ndarray | None = None,
+    max_motion_m: float = 0.04,
+) -> tuple[bool, str]:
+    """Check if a 3D skeleton (70, 3) in OpenCV camera coords is holding a steady upright T-pose."""
+    from vrchat_osc import JOINT_IDX
+    j = np.asarray(joints_3d_cam, np.float32)
+    if j.shape[0] < NUM_JOINTS:
+        return False, "Incomplete skeleton"
+
+    l_sh = j[JOINT_IDX["left_shoulder"]]
+    r_sh = j[JOINT_IDX["right_shoulder"]]
+    l_el = j[JOINT_IDX["left_elbow"]]
+    r_el = j[JOINT_IDX["right_elbow"]]
+    l_wr = j[JOINT_IDX["left_wrist"]]
+    r_wr = j[JOINT_IDX["right_wrist"]]
+    l_hip = j[JOINT_IDX["left_hip"]]
+    r_hip = j[JOINT_IDX["right_hip"]]
+    l_ank = j[JOINT_IDX["left_ankle"]]
+    r_ank = j[JOINT_IDX["right_ankle"]]
+
+    sh_mid = 0.5 * (l_sh + r_sh)
+    hip_mid = 0.5 * (l_hip + r_hip)
+    ank_mid = 0.5 * (l_ank + r_ank)
+
+    torso_vec = hip_mid - sh_mid
+    torso_len = float(np.linalg.norm(torso_vec))
+    if torso_len < 0.28 or torso_vec[1] / torso_len < 0.82:
+        return False, "Stand upright facing camera"
+
+    leg_vec = ank_mid - hip_mid
+    leg_len = float(np.linalg.norm(leg_vec))
+    if leg_len < 0.40 or (leg_vec[1] / leg_len) < 0.80:
+        return False, "Stand with legs straight"
+
+    l_arm = l_wr - l_sh
+    r_arm = r_wr - r_sh
+    l_arm_len = float(np.linalg.norm(l_arm))
+    r_arm_len = float(np.linalg.norm(r_arm))
+    if l_arm_len < 0.32 or r_arm_len < 0.32:
+        return False, "Extend both arms out"
+
+    l_dir = l_arm / l_arm_len
+    r_dir = r_arm / r_arm_len
+    if abs(float(l_dir[1])) > 0.38 or abs(float(r_dir[1])) > 0.38:
+        return False, "Raise arms horizontal (T-pose)"
+    if float(np.dot(l_dir, r_dir)) > -0.70:
+        return False, "Spread arms straight out (T-pose)"
+
+    l_upper, l_fore = l_el - l_sh, l_wr - l_el
+    r_upper, r_fore = r_el - r_sh, r_wr - r_el
+    lu_n, lf_n = float(np.linalg.norm(l_upper)), float(np.linalg.norm(l_fore))
+    ru_n, rf_n = float(np.linalg.norm(r_upper)), float(np.linalg.norm(r_fore))
+    if min(lu_n, lf_n, ru_n, rf_n) < 0.12:
+        return False, "Extend arms fully"
+    if float(np.dot(l_upper / lu_n, l_fore / lf_n)) < 0.65 or float(np.dot(r_upper / ru_n, r_fore / rf_n)) < 0.65:
+        return False, "Straighten elbows"
+
+    if prev_joints is not None:
+        prev = np.asarray(prev_joints, np.float32)
+        core = [JOINT_IDX[n] for n in ("left_shoulder", "right_shoulder", "left_wrist", "right_wrist", "left_hip", "right_hip", "left_ankle", "right_ankle")]
+        if float(np.mean(np.linalg.norm(j[core] - prev[core], axis=-1))) > max_motion_m:
+            return False, "Hold still in T-pose..."
+
+    return True, "T-pose detected"
 
 
 def _depth_color(t: float) -> str:
