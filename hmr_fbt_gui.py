@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import shutil
 import subprocess
 import sys
 import threading
@@ -76,8 +77,102 @@ from instanthmr.skeleton import NUM_JOINTS, SKELETON_EDGES
 APP_VERSION = "0.2.0"
 MODELS = ["nano", "tiny", "small", "medium", "medium-commercial"]
 DETECTORS = ["nano", "small", "medium", "base", "large"]
-DEVICES = ["tensorrt", "cuda", "cpu"]
+DEVICES = ["tensorrt", "cuda", "directml", "cpu"]
+RUNTIME_LABELS = {
+    "tensorrt": "TensorRT (NVIDIA GTX 10xx–RTX 50xx)",
+    "cuda": "CUDA (NVIDIA GTX 750/9xx–RTX 50xx, CUDA 12.8)",
+    "directml": "DirectML (AMD, Intel, Integrated GPUs)",
+    "cpu": "CPU (No GPU)",
+}
+RUNTIME_BY_LABEL = {v: k for k, v in RUNTIME_LABELS.items()}
+AUTO_GPU_LABEL = "Auto (Default GPU)"
+DML_ORT_DIR = ROOT_DIR / ".dml_ort"
 POSE_FILTERS = ["none", "adaptive-kalman", "one-euro", "alpha-beta"]
+
+
+def _enumerate_gpus() -> list[dict]:
+    """Enumerate hardware GPUs via DXGI on Windows (for DirectML and CUDA device selection)."""
+    if not sys.platform.startswith("win"):
+        return []
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+
+        class LUID(ctypes.Structure):
+            _fields_ = [("LowPart", wt.DWORD), ("HighPart", wt.LONG)]
+
+        class DXGI_ADAPTER_DESC1(ctypes.Structure):
+            _fields_ = [
+                ("Description", wt.WCHAR * 128),
+                ("VendorId", wt.UINT),
+                ("DeviceId", wt.UINT),
+                ("SubSysId", wt.UINT),
+                ("Revision", wt.UINT),
+                ("DedicatedVideoMemory", ctypes.c_size_t),
+                ("DedicatedSystemMemory", ctypes.c_size_t),
+                ("SharedSystemMemory", ctypes.c_size_t),
+                ("AdapterLuid", LUID),
+                ("Flags", wt.UINT),
+            ]
+
+        class GUID(ctypes.Structure):
+            _fields_ = [
+                ("Data1", wt.DWORD),
+                ("Data2", wt.WORD),
+                ("Data3", wt.WORD),
+                ("Data4", wt.BYTE * 8),
+            ]
+
+        iid = GUID(0x770AAE78, 0xF26F, 0x4DBA, (wt.BYTE * 8)(0xA8, 0x29, 0x25, 0x3C, 0x83, 0xD1, 0xB3, 0x87))
+        factory = ctypes.c_void_p()
+        if ctypes.windll.dxgi.CreateDXGIFactory1(ctypes.byref(iid), ctypes.byref(factory)) != 0:
+            return []
+
+        vtbl = ctypes.cast(ctypes.cast(factory, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
+        enum_adapters1 = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wt.UINT, ctypes.POINTER(ctypes.c_void_p))(vtbl[12])
+        release_factory = ctypes.WINFUNCTYPE(wt.ULONG, ctypes.c_void_p)(vtbl[2])
+
+        gpus: list[dict] = []
+        seen_hw: set[tuple] = set()
+        cuda_idx = 0
+        idx = 0
+        try:
+            while True:
+                adapter = ctypes.c_void_p()
+                if enum_adapters1(factory, idx, ctypes.byref(adapter)) != 0:
+                    break
+                avtbl = ctypes.cast(ctypes.cast(adapter, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
+                get_desc1 = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(DXGI_ADAPTER_DESC1))(avtbl[10])
+                release_adapter = ctypes.WINFUNCTYPE(wt.ULONG, ctypes.c_void_p)(avtbl[2])
+                desc = DXGI_ADAPTER_DESC1()
+                hr = get_desc1(adapter, ctypes.byref(desc))
+                release_adapter(adapter)
+                if hr == 0 and (desc.Flags & 2) == 0:
+                    name = desc.Description.strip()
+                    vram_mb = int(desc.DedicatedVideoMemory // (1024 * 1024))
+                    # Deduplicate virtual display adapters (e.g. Meta/Parsec) that mirror the same physical GPU.
+                    hw_key = (int(desc.VendorId), int(desc.DeviceId), int(desc.SubSysId), name, vram_mb)
+                    if hw_key not in seen_hw:
+                        seen_hw.add(hw_key)
+                        is_nvidia = desc.VendorId == 0x10DE
+                        c_idx = cuda_idx if is_nvidia else None
+                        if is_nvidia:
+                            cuda_idx += 1
+                        mem_str = f" ({vram_mb / 1024:.1f} GB)" if vram_mb >= 1024 else (f" ({vram_mb} MB)" if vram_mb > 0 else "")
+                        gpus.append({
+                            "dxgi_index": idx,
+                            "cuda_index": c_idx,
+                            "name": name,
+                            "vendor_id": int(desc.VendorId),
+                            "vram_mb": vram_mb,
+                            "label": f"{idx}: {name}{mem_str}",
+                        })
+                idx += 1
+        finally:
+            release_factory(factory)
+        return gpus
+    except Exception:
+        return []
 
 BODY_EDGES = [
     (69, 5), (69, 6), (5, 9), (6, 10), (9, 10), (5, 7), (7, 62),
@@ -656,10 +751,51 @@ class App(tk.Tk):
             "Kinematic fit crops", self.fit, [0, 1, 2],
             tip="Refines the 3D pose with an analytical kinematic fit. 2 crops gives the best accuracy; 0 disables the fit for maximum speed.",
         )
-        self.device = tk.StringVar(value="tensorrt")
+        self._gpus = _enumerate_gpus()
+        has_nvidia = any(g["vendor_id"] == 0x10DE for g in self._gpus)
+        default_device = "tensorrt" if (has_nvidia or not sys.platform.startswith("win")) else "directml"
+        self.device = tk.StringVar(value=default_device)
+        self.device_label = tk.StringVar(value=RUNTIME_LABELS[default_device])
+        self._syncing_device = False
+
+        def _on_device_var(*_):
+            if self._syncing_device:
+                return
+            self._syncing_device = True
+            try:
+                val = self.device.get()
+                if val in RUNTIME_LABELS:
+                    self.device_label.set(RUNTIME_LABELS[val])
+            finally:
+                self._syncing_device = False
+
+        def _on_device_label(*_):
+            if self._syncing_device:
+                return
+            self._syncing_device = True
+            try:
+                lbl = self.device_label.get()
+                if lbl in RUNTIME_BY_LABEL:
+                    self.device.set(RUNTIME_BY_LABEL[lbl])
+            finally:
+                self._syncing_device = False
+
+        self.device.trace_add("write", _on_device_var)
+        self.device_label.trace_add("write", _on_device_label)
+
         f.combo(
-            "Inference backend", self.device, DEVICES,
-            tip="Hardware backend for InstantHMR. TensorRT is fastest on NVIDIA GPUs (builds a cache on first run); CUDA is a fast fallback; CPU runs without a GPU.",
+            "Inference backend", self.device_label, [RUNTIME_LABELS[d] for d in DEVICES],
+            tip=(
+                "Hardware backend for InstantHMR. TensorRT is fastest on NVIDIA GTX 10xx–RTX 50xx (builds a cache on first run); "
+                "CUDA supports NVIDIA GPUs compatible with CUDA 12.8; DirectML supports AMD, Intel, and integrated GPUs on Windows; "
+                "CPU runs without a GPU."
+            ),
+        )
+        gpu_choices = [AUTO_GPU_LABEL, *(g["label"] for g in self._gpus)]
+        self.gpu = tk.StringVar(value=AUTO_GPU_LABEL)
+        f.combo(
+            "GPU", self.gpu, gpu_choices,
+            tip="Select which GPU to run inference on (useful for systems with multiple GPUs or integrated + discrete graphics).",
         )
 
         f.section("Detector")
@@ -1024,7 +1160,7 @@ class App(tk.Tk):
     # ---------------- Settings ----------------
     SETTINGS_PATH = ROOT_DIR / "hmr_fbt_settings.json"
     _SETTING_VARS = (
-        "model", "fit", "device", "detector", "max_persons", "det_stride", "det_conf",
+        "model", "fit", "device", "gpu", "detector", "max_persons", "det_stride", "det_conf",
         "camera", "focal", "pose_filter", "pose_filter_strength", "vrc_deadzone_px",
         "mirror", "ovl_skeleton", "ovl_filtered_skeleton", "ovl_3d_skeleton", "ovl_boxes", "ovl_timings",
         "vrc_osc_enabled", "vrc_pitch", "vrc_roll", "vrc_yaw", "vrc_scale", "vrc_leg_scale",
@@ -1099,7 +1235,7 @@ class App(tk.Tk):
         for var in (self.pose_filter, self.pose_filter_strength,
                     self.det_conf, self.det_stride, self.max_persons, self.focal):
             var.trace_add("write", lambda *_: self._apply_realtime_settings())
-        for var in (self.model, self.fit, self.device, self.detector):
+        for var in (self.model, self.fit, self.device, self.gpu, self.detector):
             var.trace_add("write", lambda *_: self._schedule_model_reload())
         self.camera.trace_add("write", lambda *_: self._on_camera_change())
         self.vrc_high_prio.trace_add("write", lambda *_: self._apply_process_priority())
@@ -1220,7 +1356,73 @@ class App(tk.Tk):
         except Exception:
             pass
 
-    def _ensure_trt_cache(self, model_path: Path, fit: int, focal: float | None, max_persons: int) -> bool:
+    def _resolve_device_id(self, device: str) -> int:
+        if device == "cpu":
+            return 0
+        sel = self.gpu.get()
+        if not sel or sel == AUTO_GPU_LABEL:
+            return 0
+        for g in self._gpus:
+            if g["label"] == sel:
+                if device == "directml":
+                    return g["dxgi_index"]
+                if device in ("tensorrt", "cuda"):
+                    if g["cuda_index"] is None:
+                        raise RuntimeError(
+                            f"Selected GPU '{g['name']}' does not support CUDA. "
+                            "Switch Inference backend to DirectML or select Auto / an NVIDIA GPU."
+                        )
+                    return g["cuda_index"]
+                return 0
+        return 0
+
+    def _ensure_ort_runtime(self, device: str) -> None:
+        """Ensure the matching ONNX Runtime package (DirectML vs CUDA/TensorRT) is available on sys.path."""
+        ort_mod = sys.modules.get("onnxruntime")
+        if device == "directml":
+            if ort_mod is not None:
+                if "DmlExecutionProvider" not in ort_mod.get_available_providers():
+                    raise RuntimeError(
+                        "Please save settings and restart HMR_FBT to switch from CUDA/TensorRT to DirectML."
+                    )
+                return
+            if not (DML_ORT_DIR / "onnxruntime").exists():
+                msg = "Installing DirectML runtime (one-time download)..."
+                self.after(0, lambda: self.status.set(msg))
+                self.after(0, lambda: self._show_message(msg))
+                print(f"[DirectML] {msg}", flush=True)
+                uv_exe = ROOT_DIR / ".tools" / "uv.exe"
+                uv_cmd = str(uv_exe) if uv_exe.exists() else shutil.which("uv")
+                if uv_cmd:
+                    cmd = [
+                        uv_cmd, "pip", "install", "--python", sys.executable,
+                        "--target", str(DML_ORT_DIR), "--no-deps", "onnxruntime-directml",
+                    ]
+                else:
+                    cmd = [
+                        sys.executable, "-m", "pip", "install",
+                        "--target", str(DML_ORT_DIR), "--no-deps", "onnxruntime-directml",
+                    ]
+                kwargs: dict = {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT, "text": True}
+                if sys.platform.startswith("win"):
+                    kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+                proc = subprocess.run(cmd, **kwargs)
+                if proc.returncode != 0:
+                    err = (proc.stdout or "").strip()
+                    raise RuntimeError(
+                        f"Failed to install onnxruntime-directml: {err.splitlines()[-1] if err else proc.returncode}"
+                    )
+                print("[DirectML] Runtime installed.", flush=True)
+            dml_str = str(DML_ORT_DIR)
+            if dml_str not in sys.path:
+                sys.path.insert(0, dml_str)
+        elif device in ("tensorrt", "cuda") and ort_mod is not None:
+            if "CUDAExecutionProvider" not in ort_mod.get_available_providers():
+                raise RuntimeError(
+                    "Please save settings and restart HMR_FBT to switch from DirectML to CUDA/TensorRT."
+                )
+
+    def _ensure_trt_cache(self, model_path: Path, fit: int, focal: float | None, max_persons: int, device_id: int = 0) -> bool:
         """Build TensorRT engine cache in a subprocess so ONNX Runtime does not hold the GUI GIL."""
         trt_dir = (MODELS_DIR / "trt_cache" / model_path.stem) if fit else (MODELS_DIR / "trt_cache")
         if trt_dir.exists() and any(trt_dir.glob("*.engine")):
@@ -1237,7 +1439,7 @@ class App(tk.Tk):
             "ort.set_default_logger_severity(0); "
             "from instanthmr.inference import InstantHMR; "
             "print('[TensorRT] Initializing ONNX Runtime session...', flush=True); "
-            f"hmr = InstantHMR({str(model_path)!r}, device='tensorrt', focal={focal!r}, max_batch={max_persons}); "
+            f"hmr = InstantHMR({str(model_path)!r}, device='tensorrt', focal={focal!r}, max_batch={max_persons}, device_id={device_id}); "
             "print('[TensorRT] Warming up / building engine cache...', flush=True); "
             f"hmr.warmup({max_persons}); "
             "print('[TensorRT] Engine cache ready.', flush=True)"
@@ -1297,15 +1499,17 @@ class App(tk.Tk):
         model_name = self.model.get()
         fit_val = int(self.fit.get())
         device = self.device.get()
-        hmr_key = (model_name, fit_val, device, max_persons)
+        device_id = self._resolve_device_id(device)
+        hmr_key = (model_name, fit_val, device, device_id, max_persons)
         if self._cached_hmr is None or self._cached_hmr_key != hmr_key:
+            self._ensure_ort_runtime(device)
             model_path = resolve_model(model_name, fit_val)
             if device == "tensorrt":
-                if not self._ensure_trt_cache(model_path, fit_val, focal, max_persons):
+                if not self._ensure_trt_cache(model_path, fit_val, focal, max_persons, device_id=device_id):
                     return None
             self._cached_hmr = InstantHMR(
                 model_path,
-                device=device, focal=focal, max_batch=max_persons,
+                device=device, focal=focal, max_batch=max_persons, device_id=device_id,
             )
             self._cached_hmr.warmup(max_persons)
             self._cached_hmr_key = hmr_key
@@ -1322,6 +1526,7 @@ class App(tk.Tk):
             max_persons=max_persons, detector_stride=int(self.det_stride.get()),
             focal=focal, pose_filter=pose_filter, pose_filter_strength=strength,
             async_detector=True, hmr=self._cached_hmr, detector_model=self._cached_detector,
+            device_id=device_id,
         )
 
     def start(self) -> None:
@@ -1336,9 +1541,13 @@ class App(tk.Tk):
         self._stats_reset()
         self._set_state("loading")
 
+        try:
+            dev_id = self._resolve_device_id(self.device.get())
+        except Exception:
+            dev_id = 0
         models_cached = (
             self._cached_hmr is not None
-            and self._cached_hmr_key == (self.model.get(), int(self.fit.get()), self.device.get(), int(self.max_persons.get()))
+            and self._cached_hmr_key == (self.model.get(), int(self.fit.get()), self.device.get(), dev_id, int(self.max_persons.get()))
             and self._cached_detector is not None
             and self._cached_det_key == (self.detector.get(),)
         )

@@ -20,7 +20,7 @@ Roadmap
     <tr>
       <td><b>General GPU support with DirectML</b></td>
       <td align="center"><code>Medium</code></td>
-      <td>🟡 Started</td>
+      <td>🟢 Done</td>
     </tr>
     <tr>
       <td><b>AMD NPU support</b></td>
@@ -35,7 +35,7 @@ Roadmap
     <tr>
       <td><b>Multi-camera setup</b></td>
       <td align="center"><code>Medium</code></td>
-      <td>⚪ Not started</td>
+      <td>🟡 Started</td>
     </tr>
     <tr>
       <td><b>Resolve jitter</b></td>

@@ -19,7 +19,7 @@ FOCAL_FALLBACK_DIAG = 1.05
 # The kinematic-fit graphs' crop scales (0.9 and 0.7 of the box) were chosen on ground-truth person boxes; RF-DETR's
 # boxes are tighter (median long side 0.866 of the ground-truth box), so they are enlarged by this factor first.
 DETECTOR_TO_GT_BOX = 1 / 0.866
-DEVICES = ("cuda", "tensorrt", "cpu", "coreml")
+DEVICES = ("cuda", "tensorrt", "directml", "cpu", "coreml")
 
 
 @dataclass
@@ -48,7 +48,7 @@ class HMRPrediction:
 
 
 def providers_for(device: str, max_batch: int = 1, image_size: int = 288,
-                  cache_dir: str | Path | None = None) -> list:
+                  cache_dir: str | Path | None = None, device_id: int = 0) -> list:
     """onnxruntime execution providers for a device name, always ending on the CPU."""
     import onnxruntime as ort
     from .models import MODELS_DIR
@@ -66,14 +66,19 @@ def providers_for(device: str, max_batch: int = 1, image_size: int = 288,
             raise RuntimeError("this onnxruntime build has no TensorRT support: install onnxruntime-gpu")
         Path(cache_dir).mkdir(parents=True, exist_ok=True)
         shape = lambda n: f"image:{n}x3x{image_size}x{image_size},cliff_cond:{n}x3"  # noqa: E731
-        trt = {"trt_fp16_enable": True, "trt_engine_cache_enable": True, "trt_engine_cache_path": str(cache_dir),
-               "trt_timing_cache_enable": True, "trt_profile_min_shapes": shape(1),
-               "trt_profile_opt_shapes": shape(max_batch), "trt_profile_max_shapes": shape(max_batch)}
-        return [("TensorrtExecutionProvider", trt), "CUDAExecutionProvider", "CPUExecutionProvider"]
+        trt = {"device_id": device_id, "trt_fp16_enable": True, "trt_engine_cache_enable": True,
+               "trt_engine_cache_path": str(cache_dir), "trt_timing_cache_enable": True,
+               "trt_profile_min_shapes": shape(1), "trt_profile_opt_shapes": shape(max_batch),
+               "trt_profile_max_shapes": shape(max_batch)}
+        return [("TensorrtExecutionProvider", trt), ("CUDAExecutionProvider", {"device_id": device_id}), "CPUExecutionProvider"]
     if device == "cuda":
         if "CUDAExecutionProvider" not in available:
             raise RuntimeError("CUDA is not available in this onnxruntime build: install onnxruntime-gpu")
-        return ["CUDAExecutionProvider", "CPUExecutionProvider"]
+        return [("CUDAExecutionProvider", {"device_id": device_id}), "CPUExecutionProvider"]
+    if device == "directml":
+        if "DmlExecutionProvider" not in available:
+            raise RuntimeError("DirectML is not available in this onnxruntime build: install onnxruntime-directml")
+        return [("DmlExecutionProvider", {"device_id": device_id}), "CPUExecutionProvider"]
     if device == "coreml" and "CoreMLExecutionProvider" in available:
         return ["CoreMLExecutionProvider", "CPUExecutionProvider"]
     return ["CPUExecutionProvider"]
@@ -91,7 +96,7 @@ class InstantHMR:
     """
 
     def __init__(self, model_path: str | Path, body_path: str | Path | None = None, device: str = "cuda",
-                 focal: float | None = None, max_batch: int = 4, pose_filter=None):
+                 focal: float | None = None, max_batch: int = 4, pose_filter=None, device_id: int = 0):
         import onnxruntime as ort
 
         from .models import resolve_body
@@ -104,6 +109,9 @@ class InstantHMR:
         options = ort.SessionOptions()
         options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         options.log_severity_level = 3
+        if device == "directml":
+            options.enable_mem_pattern = False
+            options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
 
         probe = ort.InferenceSession(str(model_path), providers=["CPUExecutionProvider"])
         meta = probe.get_modelmeta().custom_metadata_map
@@ -113,24 +121,27 @@ class InstantHMR:
         self.scales = tuple(float(v) for v in meta["crop_scales"].split(",")) if self.n_crops else (1.0,)
         del probe
         if self.n_crops:
-            providers = _fit_providers(device, Path(model_path).stem)
+            providers = _fit_providers(device, Path(model_path).stem, device_id=device_id)
         else:
-            providers = providers_for(device, max_batch, self.input_size)
+            providers = providers_for(device, max_batch, self.input_size, device_id=device_id)
         self.network = ort.InferenceSession(str(model_path), sess_options=options, providers=providers)
         self.provider = self.network.get_providers()[0]
         self.focal = focal
         self.max_batch = max_batch
         self.pose_filter = pose_filter
+        self.device_id = device_id
         self._binding = None
         if self.n_crops and self.provider == "CUDAExecutionProvider":
             self._bind_cuda_graph(ort)
 
         body_path = Path(body_path) if body_path else resolve_body(Path(model_path))
         use_cuda = device in ("cuda", "tensorrt")
-        body_providers = (
-            [("CUDAExecutionProvider", {"enable_cuda_graph": "1"}), "CPUExecutionProvider"]
-            if use_cuda else providers_for("cpu")
-        )
+        if use_cuda:
+            body_providers = [("CUDAExecutionProvider", {"device_id": device_id, "enable_cuda_graph": "1"}), "CPUExecutionProvider"]
+        elif device == "directml":
+            body_providers = [("DmlExecutionProvider", {"device_id": device_id}), "CPUExecutionProvider"]
+        else:
+            body_providers = providers_for("cpu")
         self.body = ort.InferenceSession(str(body_path), sess_options=options, providers=body_providers)
         self._body_binding = None
         if use_cuda and self.body.get_providers()[0] == "CUDAExecutionProvider":
@@ -202,14 +213,14 @@ class InstantHMR:
     def _bind_body_cuda_graph(self, ort) -> None:
         """ORT CUDA Graph for mhr-body at batch=1 (eliminates per-frame GPU allocation & spikes)."""
         self._body_inputs = {
-            "mhr_params": ort.OrtValue.ortvalue_from_numpy(np.zeros((1, 204), np.float32), "cuda", 0),
-            "shape_params": ort.OrtValue.ortvalue_from_numpy(np.zeros((1, 45), np.float32), "cuda", 0),
+            "mhr_params": ort.OrtValue.ortvalue_from_numpy(np.zeros((1, 204), np.float32), "cuda", self.device_id),
+            "shape_params": ort.OrtValue.ortvalue_from_numpy(np.zeros((1, 45), np.float32), "cuda", self.device_id),
         }
         self._body_binding = self.body.io_binding()
         for k, v in self._body_inputs.items():
             self._body_binding.bind_ortvalue_input(k, v)
-        self._body_binding.bind_output("joints_3d", "cuda", 0)
-        self._body_binding.bind_output("vertices", "cuda", 0)
+        self._body_binding.bind_output("joints_3d", "cuda", self.device_id)
+        self._body_binding.bind_output("vertices", "cuda", self.device_id)
 
     def _run_body(self, mhr_params: np.ndarray, shape_params: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         if self._body_binding is not None and len(mhr_params) == 1:
@@ -226,12 +237,12 @@ class InstantHMR:
         n, s = self.n_crops, self.input_size
         shapes = {"image": ((n, s, s, 3), np.uint8), "cliff_cond": ((n, 3), np.float32),
                   "crop_box": ((n, 4), np.float32), "cam": ((1, 3), np.float32)}
-        self._inputs = {k: ort.OrtValue.ortvalue_from_numpy(np.zeros(*v), "cuda", 0) for k, v in shapes.items()}
+        self._inputs = {k: ort.OrtValue.ortvalue_from_numpy(np.zeros(*v), "cuda", self.device_id) for k, v in shapes.items()}
         self._binding = self.network.io_binding()
         for k, v in self._inputs.items():
             self._binding.bind_ortvalue_input(k, v)
         for k in ("mhr_params", "shape_params", "cam_trans", "joints_2d"):
-            self._binding.bind_output(k, "cuda", 0)
+            self._binding.bind_output(k, "cuda", self.device_id)
 
     def warmup(self, max_batch: int = 1) -> None:
         image, pose_filter, self.pose_filter = np.zeros((480, 640, 3), np.uint8), self.pose_filter, None
@@ -266,20 +277,20 @@ def _normalise(crop: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(((crop.astype(np.float32) / 255.0 - IMAGENET_MEAN) / IMAGENET_STD).transpose(2, 0, 1))
 
 
-def _fit_providers(device: str, name: str, cache_dir: str | Path | None = None) -> list:
+def _fit_providers(device: str, name: str, cache_dir: str | Path | None = None, device_id: int = 0) -> list:
     """Providers for a fit graph (fixed shapes): TensorRT in fp16 with a cached engine, or ORT CUDA with CUDA graphs."""
     from .models import MODELS_DIR
 
     if cache_dir is None:
         cache_dir = MODELS_DIR / "trt_cache"
     if device == "tensorrt":
-        providers = providers_for(device)                 # checks the installation
+        providers = providers_for(device, device_id=device_id)                 # checks the installation
         cache = Path(cache_dir) / name
         cache.mkdir(parents=True, exist_ok=True)
-        return [("TensorrtExecutionProvider", {"trt_fp16_enable": True, "trt_engine_cache_enable": True,
+        return [("TensorrtExecutionProvider", {"device_id": device_id, "trt_fp16_enable": True, "trt_engine_cache_enable": True,
                                                "trt_engine_cache_path": str(cache), "trt_timing_cache_enable": True,
                                                "trt_timing_cache_path": str(cache)}), *providers[1:]]
     if device == "cuda":
-        providers_for(device)
-        return [("CUDAExecutionProvider", {"enable_cuda_graph": "1"}), "CPUExecutionProvider"]
-    return providers_for(device)
+        providers_for(device, device_id=device_id)
+        return [("CUDAExecutionProvider", {"device_id": device_id, "enable_cuda_graph": "1"}), "CPUExecutionProvider"]
+    return providers_for(device, device_id=device_id)

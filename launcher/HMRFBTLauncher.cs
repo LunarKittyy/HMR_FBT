@@ -196,6 +196,13 @@ namespace HMRFBTLauncher
                 uvExe,
                 "pip install --python \"" + pythonExe + "\" -r \"" + reqFile + "\"",
                 baseDir);
+
+            string dmlOrtDir = Path.Combine(baseDir, ".dml_ort");
+            Console.WriteLine("[3b/3] Installing DirectML runtime (AMD/Intel/Integrated GPU)...");
+            RunCommand(
+                uvExe,
+                "pip install --python \"" + pythonExe + "\" --target \"" + dmlOrtDir + "\" --no-deps onnxruntime-directml",
+                baseDir);
         }
 
         private static string EnsureUv(string baseDir)

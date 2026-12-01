@@ -71,7 +71,8 @@ class PosePipeline:
                  detector: str = "medium", det_confidence: float = 0.5, max_persons: int = 4,
                  detector_stride: int = 1, focal: float | None = None, pose_filter: str | None = None,
                  pose_filter_strength: float | None = None, async_detector: bool = False,
-                 hmr: InstantHMR | None = None, detector_model: PersonDetector | None = None):
+                 hmr: InstantHMR | None = None, detector_model: PersonDetector | None = None,
+                 device_id: int = 0):
         pf = PoseFilter(pose_filter, strength=pose_filter_strength) if pose_filter else None
         if hmr is not None:
             self.hmr = hmr
@@ -79,7 +80,7 @@ class PosePipeline:
             self.hmr.pose_filter = pf
         else:
             self.hmr = InstantHMR(resolve_model(model, fit), device=device, focal=focal, max_batch=max_persons,
-                                  pose_filter=pf)
+                                  pose_filter=pf, device_id=device_id)
             self.hmr.warmup(max_persons)
 
         if detector_model is not None:
