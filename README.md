@@ -7,6 +7,54 @@ This was practically 100% vibe-coded, don't ask me question about this 'cause id
 Live webcam full-body tracking for VR powered by [InstantHMR](InstantHMR/README.md) and RF-DETR, streaming 6-DOF tracker positions and rotations over OSC (`127.0.0.1:9000`).
 (using a kinect v2 as a camera, but you don't need to. it's just that it's the best webcam I currently have)
 
+Roadmap
+<table>
+  <thead>
+    <tr>
+      <th align="left">Feature</th>
+      <th align="center">Priority</th>
+      <th align="left">Status</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><b>General GPU support with DirectML</b></td>
+      <td align="center"><code>Medium</code></td>
+      <td>⚪ Not started</td>
+    </tr>
+    <tr>
+      <td><b>AMD NPU support</b></td>
+      <td align="center"><code>High</code></td>
+      <td>🟡 Started</td>
+    </tr>
+    <tr>
+      <td><b>Phone NPU support</b></td>
+      <td align="center"><code>Low</code></td>
+      <td>❌ Failed <i>(my phone isn't good enough)</i></td>
+    </tr>
+    <tr>
+      <td><b>Multi-camera setup</b></td>
+      <td align="center"><code>Medium</code></td>
+      <td>⚪ Not started</td>
+    </tr>
+    <tr>
+      <td><b>Resolve jitter</b></td>
+      <td align="center"><code>Low</code></td>
+      <td>⚪ Not started</td>
+    </tr>
+    <tr>
+      <td><b>Better GUI</b></td>
+      <td align="center"><code>Low</code></td>
+      <td>⚪ Not started</td>
+    </tr>
+    <tr>
+      <td><b>Spoof as hardware trackers</b></td>
+      <td align="center"><code>Medium</code></td>
+      <td>⚪ Not started</td>
+    </tr>
+  </tbody>
+</table>
+
 ## Quick Start
 
 1. Run `HMR_FBT.exe`.
