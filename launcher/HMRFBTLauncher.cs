@@ -25,8 +25,22 @@ namespace HMRFBTLauncher
         [DllImport("user32.dll")]
         private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
-        [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)]
-        private static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+        private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder lpString, int nMaxCount);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern int GetWindowTextLength(IntPtr hWnd);
 
         [STAThread]
         private static int Main()
@@ -265,7 +279,7 @@ namespace HMRFBTLauncher
             int dots = 0;
             while (!proc.HasExited)
             {
-                if (FindWindow(null, "HMR_FBT") != IntPtr.Zero)
+                if (HasGuiWindow((uint)proc.Id))
                 {
                     Console.WriteLine();
                     return true;
@@ -286,6 +300,36 @@ namespace HMRFBTLauncher
             Console.WriteLine();
             Console.WriteLine("HMR_FBT GUI exited unexpectedly (exit code " + proc.ExitCode + ").");
             return false;
+        }
+
+        private static bool HasGuiWindow(uint pid)
+        {
+            bool found = false;
+            EnumWindows((hWnd, lParam) =>
+            {
+                uint windowPid;
+                GetWindowThreadProcessId(hWnd, out windowPid);
+                if (windowPid != pid || !IsWindowVisible(hWnd))
+                {
+                    return true;
+                }
+
+                int len = GetWindowTextLength(hWnd);
+                if (len <= 0)
+                {
+                    return true;
+                }
+
+                var sb = new System.Text.StringBuilder(len + 1);
+                GetWindowText(hWnd, sb, sb.Capacity);
+                if (sb.ToString().StartsWith("HMR_FBT", StringComparison.Ordinal))
+                {
+                    found = true;
+                    return false;
+                }
+                return true;
+            }, IntPtr.Zero);
+            return found;
         }
     }
 }
