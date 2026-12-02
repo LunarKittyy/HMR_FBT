@@ -55,14 +55,28 @@ Roadmap
   </tbody>
 </table>
 
+## Requirements
+
+- Windows 10/11 and a webcam
+- A GPU: NVIDIA for TensorRT/CUDA, any DirectX 12 GPU for DirectML (CPU works but is slow)
+- VRChat with OSC enabled (Action Menu > Options > OSC > Enabled)
+
 ## Quick Start
 
-1. Run `HMR_FBT.exe`.
+1. Download `HMR_FBT.zip` from [Releases](../../releases) (the `rolling` prerelease is always the latest commit, for testing), unzip it, and run `HMR_FBT.exe`.
    - On first launch, it automatically downloads `uv`, sets up an isolated Python 3.12 virtual environment in `.venv/`, and installs all required dependencies (no pre-installed Python needed).
 2. Click **Start Tracking**.
    - Model weights and TensorRT engine caches are stored locally inside `models/`.
-3. Enable OSC, stand straight in view of your camera, and click **Calibrate Tilt, Scale & Depth** in the **Calibrate** tab.
+3. Make sure OSC is enabled in VRChat, stand in view of your camera, and click **Calibrate Tilt, Scale & Depth** in the **Calibrate** tab. Then hold a T-pose (arms straight out) until it finishes.
 4. If trackers are rotated (yaw), you can use the offset tab to fix that, or look forward and enable head yaw alignment for a second.
+
+## Docs
+
+- [Usage](docs/usage.md): every tab and control, calibration, OSC addresses
+- [Setup](docs/setup.md): what first launch does, where files go, running from source
+- [Architecture](docs/architecture.md): how it works, for contributors
+- [Troubleshooting](docs/troubleshooting.md)
+- [Maintaining](docs/maintaining.md): CI, releases, where to change what
 
 ## Building `HMR_FBT.exe` from Source
 
@@ -72,8 +86,10 @@ The launcher source is in [`launcher/HMRFBTLauncher.cs`](launcher/HMRFBTLauncher
 powershell -ExecutionPolicy Bypass -File launcher\build.ps1
 ```
 
+CI ([`.github/workflows/build.yml`](.github/workflows/build.yml)) builds it on every push, updates the `rolling` prerelease from `main`, and publishes a release for every `v*` tag.
+
 ## License
 
-- **HMR_FBT** (`hmr_fbt_gui.py`, `vrchat_osc.py`, `launcher/`, `HMR_FBT.exe`) is licensed for **non-commercial use only** — see [`LICENSE`](LICENSE).
+- **HMR_FBT** (`hmr_fbt/`, `launcher/`, `HMR_FBT.exe`) is licensed for **non-commercial use only** — see [`LICENSE`](LICENSE).
 - **InstantHMR** (`InstantHMR/`) is licensed under Apache 2.0 ([`InstantHMR/LICENSE`](InstantHMR/LICENSE)), and its model weights are governed by the SAM License ([`InstantHMR/LICENSE-SAM`](InstantHMR/LICENSE-SAM)).
 

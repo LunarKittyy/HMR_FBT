@@ -1,0 +1,178 @@
+# Usage
+
+The window has a sidebar with five tabs (Tracking, Calibrate, Offsets, Advanced, Console), a camera feed and a 3D skeleton view on the right, an action bar, and a status bar. Hover any control for its tooltip. Drag the divider between the sidebar and the views to resize the sidebar.
+
+## Calibrate first
+
+Start tracking first. Pressing a calibration button while stopped shows "Start tracking first, then calibrate".
+
+### Pitch, roll, scale and depth
+
+1. Set the camera so your full body is in view, with your feet visible.
+2. Optionally enter **Real height (m)** in the **Calibrate** tab.
+3. Click **Calibrate Tilt, Scale & Depth (Stand Straight)**. The status bar shows "Waiting for T-pose...".
+4. Stand upright facing the camera with straight legs, and hold both arms straight out to the sides at shoulder height. The status bar names what is missing, for example "Raise arms horizontal (T-pose)" or "Straighten elbows".
+5. When the status reads "T-pose detected! Hold still (0/15)...", hold still. Moving too much shows "Hold still in T-pose...".
+6. After 15 frames the app sets Camera pitch, Camera roll and Global offset Z (limits: pitch and roll within 45 deg, offset within 2 m). If you entered a height, it also sets Body scale (limits 0.5 to 1.5). The status bar shows the values.
+
+Yaw is not calibrated. Set **Camera yaw** by hand.
+
+### Leg scale
+
+1. Run the pitch, roll, scale and depth calibration first. The leg scale uses the current pitch and roll.
+2. Click **Calibrate Leg Scale (Touch Toes)**. Capture starts at once.
+3. Bend down and touch your hands to your feet for 15 frames.
+4. The app sets **Leg scale** (limits 0.7 to 1.4) and shows "Calibrated leg scale" in the status bar.
+
+Click **Save Settings** afterward to keep the results.
+
+## Every control
+
+The rest of this page is reference. Skip it until you need a specific setting.
+
+## Header and action bar
+
+| Element | What it does |
+| :--- | :--- |
+| State badge | `IDLE`, `LOADING`, `LIVE` or `ERROR`. |
+| Stats text | Frame rate, detector time, InstantHMR time and the number of people found. |
+| Start Tracking | Starts the camera, the pose pipeline and OSC output. |
+| Stop | Stops tracking and releases the camera. |
+| Save Settings | Writes all settings, calibration values and per-tracker offsets to `hmr_fbt_settings.json`. Settings load from that file on the next start. |
+| Reset Defaults | Restores every setting and offset to its default and deletes `hmr_fbt_settings.json`. |
+| Status bar | Current step or error message. |
+
+## Tracking tab
+
+Most controls take effect while tracking. Changing Pose model, Kinematic fit crops, Inference backend, GPU or RF-DETR variant reloads the models and shows "Reloading model..." in the status bar.
+
+### Model
+
+| Control | Values | Effect |
+| :--- | :--- | :--- |
+| Pose model | nano, tiny, small, medium, medium-commercial | InstantHMR backbone size. Medium is the most accurate, nano and tiny run faster. Medium-commercial has the lowest accuracy. |
+| Kinematic fit crops | 0, 1, 2 | Refines the 3D pose with an analytical kinematic fit. 2 is the most accurate, 0 turns the fit off for speed. |
+| Inference backend | TensorRT, CUDA, DirectML, CPU | Hardware backend. Default is TensorRT with an NVIDIA GPU present and DirectML otherwise. TensorRT builds an engine cache on first use. CUDA needs an NVIDIA GPU supported by CUDA 12.8. DirectML covers AMD, Intel and integrated GPUs. |
+| GPU | Auto or a listed GPU | Chooses the GPU for inference. The list shows the GPUs Windows reports, with memory size. Auto uses device 0. |
+
+### Detector
+
+| Control | Range | Effect |
+| :--- | :--- | :--- |
+| RF-DETR variant | nano, small, medium, base, large | Person detector size. Nano is fastest and usually enough for one person. |
+| Max persons | 1 to 8 | People tracked per frame. Use 1 for solo use. Only the first person is sent over OSC. |
+| Detector stride (0 = lock-on) | 0 to 60 | Frames between detector runs. 0 locks onto the person using keypoints until they are lost. |
+| Confidence threshold | 0.1 to 0.95 | Minimum detection confidence. Lower it if tracking drops in dim light. |
+
+### Camera and filtering
+
+| Control | Range | Effect |
+| :--- | :--- | :--- |
+| Camera index | 0 to 9 | Webcam device number. Changing it while tracking switches camera immediately. |
+| Focal length (px, optional) | number or blank | Camera focal length in pixels for better depth. Blank estimates it from the frame size. A non-number gives "Focal length must be a number". |
+| Pose filter | none, adaptive-kalman, one-euro, alpha-beta | Temporal smoothing of joint angles and translation. Default is adaptive-kalman. |
+| Filter strength | 0 to 1 | Smoothing amount. 0 turns filtering off. Default 0.10. |
+| Pixel deadzone | 0 to 8 px | Ignores tracker movement smaller than this radius, scaled by depth and focal length. Keeps limbs still while idle. Default 1.5. |
+
+### Preview overlays
+
+| Control | Effect |
+| :--- | :--- |
+| Mirror camera feed | Flips the image horizontally before inference. |
+| 2D skeleton overlay (Blue) | Draws the raw 2D keypoints on the camera feed. |
+| Filtered skeleton overlay (Orange) | Projects the filtered 3D skeleton, the one sent to VRChat, onto the camera feed. |
+| 3D skeleton preview | Shows the 3D skeleton view. Unchecking it hides the view and enlarges the camera feed. |
+| Detection bounding boxes | Draws person boxes with confidence scores. |
+| Latency overlay | Shows detector, InstantHMR and total frame time in the top-left corner of the camera feed. |
+
+## Calibrate tab
+
+### VRChat OSC
+
+| Control | Effect |
+| :--- | :--- |
+| Stream OSC to 127.0.0.1:9000 | Sends tracker positions and rotations to VRChat over UDP. On by default. |
+
+### Calibration
+
+| Control | Effect |
+| :--- | :--- |
+| Real height (m, optional) | Your standing height, for example 1.75. Used by the stand calibration to set Body scale. |
+| Calibrate Tilt, Scale & Depth (Stand Straight) | Sets Camera pitch, Camera roll and Global offset Z, and Body scale if a height is entered. Needs a T-pose, see below. |
+| Calibrate Leg Scale (Touch Toes) | Sets Leg scale from a pose with hands on feet. |
+| Focal preset button | Fills the focal length field with 1081.37 px, the color camera value of a depth camera used as a webcam. |
+
+### Alignment
+
+| Control | Range | Effect |
+| :--- | :--- | :--- |
+| Camera pitch | -45 to 45 deg | Compensates for upward or downward webcam tilt. |
+| Camera roll | -45 to 45 deg | Compensates for sideways webcam tilt. |
+| Camera yaw | -180 to 180 deg | Rotates the tracking playspace horizontally to match your VR playspace facing direction. |
+| Body scale | 0.5 to 1.5 | Multiplies all tracker positions relative to the origin. |
+| Leg scale | 0.7 to 1.4 | Scales knee and foot distances from the hips to match the avatar's legs. |
+| Straight-leg assist | 0 to 1 | Pulls knee trackers toward the hip to ankle line when the legs are nearly straight, to prevent false knee bending. |
+| Global offset X (right) | -2 to 2 m | Shifts all trackers left or right. |
+| Global offset Y (up) | -2 to 2 m | Shifts all trackers up or down. |
+| Global offset Z (fwd) | -2 to 2 m | Shifts all trackers forward or back. |
+
+### Active trackers
+
+| Checkbox | Default | Effect |
+| :--- | :--- | :--- |
+| Head position | on | Sends the head position so VRChat can align camera-space tracking with your headset. |
+| Head yaw alignment | off | Sends a head yaw derived from the chest, for automatic playspace orientation alignment. |
+| Chest | on | Tracker 6. |
+| Hips | on | Tracker 1. |
+| Left / Right knee | on | Trackers 4 and 5. |
+| Left / Right foot | on | Trackers 2 and 3. |
+| Foot rotation | on | Sends foot orientation in addition to foot position. |
+| Left / Right elbow | off | Trackers 7 and 8. |
+
+## Offsets tab
+
+Fine-tunes one tracker at a time. Click a node on the small body diagram (Head, Chest, Hips, L/R Elbow, L/R Knee, L/R Foot) to select it. The selected tracker's name appears below the diagram, and the six sliders edit its offsets.
+
+| Slider | Range | Effect |
+| :--- | :--- | :--- |
+| Offset X (right) | -0.5 to 0.5 m | Position offset, left or right. |
+| Offset Y (up) | -0.5 to 0.5 m | Position offset, up or down. |
+| Offset Z (fwd) | -0.5 to 0.5 m | Position offset, forward or back. |
+| Pitch | -45 to 45 deg | Rotation offset. |
+| Yaw | -180 to 180 deg | Rotation offset. |
+| Roll | -45 to 45 deg | Rotation offset. |
+
+**Reset Selected** zeroes the selected tracker's offsets. **Reset All** zeroes all of them. Offsets are saved with Save Settings.
+
+## Advanced tab
+
+| Control | Default | Effect |
+| :--- | :--- | :--- |
+| Skip preview frames for lower latency | off | Draws the preview every 4th frame. OSC is still sent every frame. |
+| Drain stale USB camera frames | on | Discards buffered camera frames so inference uses the newest one. |
+| Prioritize GPU & CPU over VRChat | on | Raises the Windows CPU and GPU scheduling priority of HMR_FBT so VRChat does not starve inference. |
+| Target FPS (0 = uncapped) | 45 | Caps the tracking loop, 0 to 60 in steps of 5. Keeps GPU load steady and leaves room for VRChat. |
+| Velocity + accel prediction lead | 0 ms | 0 to 40 ms. Extrapolates tracker positions forward using velocity and acceleration to offset latency. 0 turns prediction off. |
+| Acceleration prediction strength | 0.0 | 0 to 2. How much acceleration contributes to the prediction lead. |
+
+## Console tab
+
+Shows the text the app and its libraries print (model downloads, TensorRT build output, errors). **Auto-scroll** scrolls to the newest line. **Clear** empties the view. The tab keeps the last 5000 lines.
+
+## Trackers and OSC addresses
+
+All messages go to `127.0.0.1:9000` as UDP OSC. Positions are three floats in meters (Unity axes: X right, Y up, Z forward). Rotations are three floats in degrees: pitch, yaw, roll. Messages are sent once per processed frame while a person is detected, and nothing is sent when nobody is in view.
+
+| VRChat tracker | Body part | Position address | Rotation address | Enabled by |
+| :--- | :--- | :--- | :--- | :--- |
+| head | Head | `/tracking/trackers/head/position` | `/tracking/trackers/head/rotation` (yaw only) | Head position, Head yaw alignment |
+| 1 | Hips | `/tracking/trackers/1/position` | `/tracking/trackers/1/rotation` | Hips |
+| 2 | Left foot | `/tracking/trackers/2/position` | `/tracking/trackers/2/rotation` | Left / Right foot, Foot rotation |
+| 3 | Right foot | `/tracking/trackers/3/position` | `/tracking/trackers/3/rotation` | Left / Right foot, Foot rotation |
+| 4 | Left knee | `/tracking/trackers/4/position` | `/tracking/trackers/4/rotation` | Left / Right knee |
+| 5 | Right knee | `/tracking/trackers/5/position` | `/tracking/trackers/5/rotation` | Left / Right knee |
+| 6 | Chest | `/tracking/trackers/6/position` | `/tracking/trackers/6/rotation` | Chest |
+| 7 | Left elbow | `/tracking/trackers/7/position` | `/tracking/trackers/7/rotation` | Left / Right elbow |
+| 8 | Right elbow | `/tracking/trackers/8/position` | `/tracking/trackers/8/rotation` | Left / Right elbow |
+
+The head tracker has a position only unless Head yaw alignment is on. Its rotation carries a yaw from the chest orientation, with pitch and roll at 0. Feet send a rotation only when Foot rotation is on.
