@@ -14,6 +14,22 @@ VARIANTS = {"nano": "RFDETRNano", "small": "RFDETRSmall", "medium": "RFDETRMediu
 COCO_PERSON = 1
 
 
+def _torch_device(torch) -> str:
+    """CUDA only when this torch build ships kernels for the GPU (e.g. cu128 wheels skip pre-Turing cards), else CPU."""
+    if not torch.cuda.is_available():
+        return "cpu"
+    major, minor = torch.cuda.get_device_capability(0)
+    for arch in torch.cuda.get_arch_list():
+        kind, _, cc = arch.partition("_")
+        if not cc.isdigit():
+            continue
+        a_major, a_minor = int(cc[:-1]), int(cc[-1])
+        if (kind == "sm" and a_major == major and a_minor <= minor) or (kind == "compute" and (a_major, a_minor) <= (major, minor)):
+            return "cuda"
+    print(f"PyTorch has no kernels for this GPU (sm_{major}{minor}); running the person detector on CPU.")
+    return "cpu"
+
+
 class PersonDetector:
     """Returns `(boxes (N, 4) x1 y1 x2 y2, scores (N,))` for the people in an RGB frame, best first."""
 
@@ -29,7 +45,8 @@ class PersonDetector:
         import rfdetr
         import torch
 
-        if torch.cuda.is_available():
+        device = _torch_device(torch)
+        if device == "cuda":
             torch.backends.cuda.matmul.allow_tf32 = True
             torch.backends.cudnn.allow_tf32 = True
             torch.backends.cudnn.benchmark = True
@@ -37,7 +54,7 @@ class PersonDetector:
         logging.getLogger("rf-detr").setLevel(logging.ERROR)
         if variant not in VARIANTS:
             raise ValueError(f"unknown RF-DETR variant {variant!r}: choose one of {', '.join(VARIANTS)}")
-        self.model = getattr(rfdetr, VARIANTS[variant])()
+        self.model = getattr(rfdetr, VARIANTS[variant])(device=device)
         if hasattr(self.model, "inference"):                # rfdetr >= 1.10
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
