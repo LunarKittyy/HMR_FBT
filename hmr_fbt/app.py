@@ -568,7 +568,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
             pass
         try:
             mp = max(1, int(self.max_persons.get()))
-            if mp > pipeline.hmr.max_batch:
+            if self._cached_hmr_key is None or mp > self._cached_hmr_key[4]:
                 self._schedule_model_reload()
             else:
                 pipeline.detector.max_persons = mp
@@ -618,10 +618,10 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
 
         det_key = (self.detector.get(), device, device_id)
         if self._cached_detector is None or self._cached_det_key != det_key:
-            self._cached_detector = make_detector(self.detector.get(), float(self.det_conf.get()), max_persons,
-                                                  device=device, device_id=device_id)
-            self._cached_detector(np.zeros((288, 288, 3), np.uint8))
-            self._cached_det_key = det_key
+            detector = make_detector(self.detector.get(), float(self.det_conf.get()), max_persons,
+                                     device=device, device_id=device_id)
+            detector(np.zeros((288, 288, 3), np.uint8))
+            self._cached_detector, self._cached_det_key = detector, det_key
 
         return PosePipeline(
             model=self.model.get(), fit=int(self.fit.get()), device=device,
@@ -651,7 +651,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
             self._cached_hmr is not None
             and self._cached_hmr_key == (self.model.get(), int(self.fit.get()), effective_device(self.device.get()), dev_id, int(self.max_persons.get()))
             and self._cached_detector is not None
-            and self._cached_det_key == (self.detector.get(),)
+            and self._cached_det_key == (self.detector.get(), self.device.get(), dev_id)
         )
         msg = "Opening camera..." if models_cached else "Loading models (first run downloads weights into models/)..."
         self.status.set(msg)

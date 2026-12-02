@@ -127,6 +127,8 @@ import sys, numpy as np, onnxruntime as ort
 from instanthmr.inference import providers_for
 o = ort.SessionOptions(); o.enable_mem_pattern = False; o.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
 s = ort.InferenceSession(sys.argv[1], o, providers=providers_for(sys.argv[2], device_id=int(sys.argv[3])))
+if s.get_providers()[0] == "CPUExecutionProvider":   # ONNX Runtime fell back after a GPU failure
+    sys.exit(1)
 x, n = s.get_inputs()[0].name, s.get_inputs()[0].shape[2]
 for seed in range(3):
     s.run(None, {x: np.random.default_rng(seed).standard_normal((1, 3, n, n), np.float32)})
@@ -155,7 +157,10 @@ def gpu_probe_ok(path, device: str, device_id: int) -> bool:
             verdicts[key] = run.returncode == 0
         except subprocess.TimeoutExpired:
             verdicts[key] = False
-        cache.write_text(json.dumps(verdicts, indent=1))
+        try:
+            cache.write_text(json.dumps(verdicts, indent=1))
+        except OSError:
+            pass
     return verdicts[key]
 
 
@@ -212,15 +217,23 @@ class OnnxPersonDetector:
         keep = keep[np.argsort(-scores[keep])][: self.max_persons]
         cx, cy, bw, bh = (dets[0, keep] * np.array([w, h, w, h], np.float32)).T
         boxes = np.stack([cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2], axis=1).astype(np.float32)
+        np.clip(boxes, 0, [w, h, w, h], out=boxes)
         return boxes.reshape(-1, 4), scores[keep].astype(np.float32)
 
 
 def make_detector(variant: str = "medium", confidence: float = 0.5, max_persons: int = 4,
                   device: str = "cuda", device_id: int = 0):
     """PyTorch on an NVIDIA GPU it has kernels for, ONNX Runtime on the selected device otherwise."""
+    import importlib.util
+
+    from .models import MODELS_DIR
+
     if device in ("cuda", "tensorrt"):
         import torch
 
         if _torch_device(torch, device_id) != "cpu" and not torch.version.hip:
             return PersonDetector(variant, confidence, max_persons, device_id)
+    if not (MODELS_DIR / "rfdetr" / f"rfdetr-{variant}.onnx").exists() and importlib.util.find_spec("onnx") is None:
+        print("The onnx package is missing (pip install onnx), so the detector runs in PyTorch.", flush=True)
+        return PersonDetector(variant, confidence, max_persons, device_id)
     return OnnxPersonDetector(variant, confidence, max_persons, device=device, device_id=device_id)

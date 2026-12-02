@@ -58,7 +58,7 @@ Skip the last install line if you do not use DirectML. Run `pythonw` in place of
 
 ## Linux
 
-`run.sh` sets up `.venv` on the first run and starts the app on every run. It needs [uv](https://docs.astral.sh/uv/) and your distribution's Python with Tk (`python3-tkinter` or `python3-tk`). The venv uses the system Python because the Python builds that uv downloads have a Tk without proper fonts.
+`run.sh` sets up `.venv` on the first run and starts the app on every run. It needs [uv](https://docs.astral.sh/uv/) and your distribution's Python 3.11 or newer with Tk (`python3-tkinter` or `python3-tk`). The venv uses the system Python because the Python builds that uv downloads have a Tk without proper fonts.
 
 ```bash
 ./run.sh

@@ -147,6 +147,8 @@ class InstantHMR:
             providers = providers_for(device, max_batch, self.input_size, device_id=device_id)
         self.network = ort.InferenceSession(str(model_path), sess_options=options, providers=providers)
         self.provider = self.network.get_providers()[0]
+        if device == "migraphx" and self.provider != "MIGraphXExecutionProvider":
+            raise RuntimeError("MIGraphX failed to start (is the system MIGraphX library from ROCm 7.1 installed?); see the console.")
         self.focal = focal
         self.max_batch = max_batch
         self.device = device

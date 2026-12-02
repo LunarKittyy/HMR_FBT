@@ -5,6 +5,7 @@ cd "$(dirname "$0")"
 
 if [ ! -f .venv/.hmr_fbt_ready ]; then
     command -v uv >/dev/null || { echo "uv is needed for the first-time setup: https://docs.astral.sh/uv/"; exit 1; }
+    python3 -c "import sys; assert sys.version_info >= (3, 11)" 2>/dev/null || { echo "Python 3.11 or newer is needed."; exit 1; }
     python3 -c "import tkinter" 2>/dev/null || { echo "Python's Tk is missing: install your distribution's python3-tkinter package."; exit 1; }
 
     gpu="${HMR_GPU:-}"
@@ -21,7 +22,7 @@ if [ ! -f .venv/.hmr_fbt_ready ]; then
             uv pip install --python .venv/bin/python torch torchvision --index-url https://download.pytorch.org/whl/cu128
             uv pip install --python .venv/bin/python -r requirements.txt ;;
         amd)
-            ldconfig -p | grep -q libmigraphx_c.so ||
+            ldconfig -p | grep libmigraphx_c.so >/dev/null ||
                 echo "Note: the MIGraphX backend needs your distribution's migraphx package (ROCm 7.1). Without it, use CPU."
             uv pip install --python .venv/bin/python torch torchvision --index-url https://download.pytorch.org/whl/cpu
             uv pip install --python .venv/bin/python -r <(echo "$common") onnxruntime-migraphx ;;
