@@ -29,7 +29,7 @@ TensorRT engines are built per pose model in `models/trt_cache/`. Switching Pose
 
 ## Backend runtimes
 
-The DirectML runtime and the CUDA or TensorRT runtime are different ONNX Runtime packages, and one app session loads only one of them. The first model load fixes the choice. Switching between DirectML and CUDA or TensorRT afterward shows "Please save settings and restart HMR_FBT to switch ..." and needs a restart. If `.dml_ort/` is missing when DirectML is selected, the app installs it then and shows "Installing DirectML runtime (one-time download)...".
+The DirectML runtime and the CUDA or TensorRT runtime are different ONNX Runtime packages, and the app can load only one of them per run. The first model load fixes the choice. Switching between DirectML and CUDA or TensorRT afterward shows "Please save settings and restart HMR_FBT to switch ..." and needs a restart. If `.dml_ort/` is missing when DirectML is selected, the app installs it then and shows "Installing DirectML runtime (one-time download)...".
 
 ## Reset
 
