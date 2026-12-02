@@ -18,7 +18,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build launcher
         run: powershell -ExecutionPolicy Bypass -File launcher\build.ps1
@@ -30,7 +30,7 @@ jobs:
           Copy-Item HMR_FBT.exe HMR_FBT/HMR_FBT.exe -Force
           Compress-Archive -Path HMR_FBT -DestinationPath HMR_FBT.zip
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: HMR_FBT
           path: HMR_FBT.zip
