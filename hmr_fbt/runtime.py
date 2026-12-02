@@ -13,11 +13,12 @@ from typing import Callable
 
 from . import MODELS_DIR, REPO_DIR, ROOT_DIR
 
-DEVICES = ["tensorrt", "cuda", "directml", "cpu"]
+DEVICES = ["tensorrt", "cuda", "directml" if sys.platform.startswith("win") else "migraphx", "cpu"]
 RUNTIME_LABELS = {
     "tensorrt": "TensorRT (NVIDIA)",
     "cuda": "CUDA (NVIDIA)",
     "directml": "DirectML (any GPU)",
+    "migraphx": "MIGraphX (AMD)",
     "cpu": "CPU (slow)",
 }
 RUNTIME_BY_LABEL = {v: k for k, v in RUNTIME_LABELS.items()}
@@ -42,6 +43,21 @@ def effective_device(device: str) -> str:
     if device in ("tensorrt", "cuda") and sys.platform.startswith("win") and pre_turing_nvidia():
         return "directml"
     return device
+
+
+def default_device(gpus: list[dict]) -> str:
+    """TensorRT on NVIDIA (DirectML before Turing), DirectML for other GPUs on Windows; elsewhere whichever onnxruntime build is installed."""
+    if sys.platform.startswith("win"):
+        return effective_device("tensorrt") if any(g["vendor_id"] == 0x10DE for g in gpus) else "directml"
+    from importlib.metadata import PackageNotFoundError, version
+
+    for dist, device in (("onnxruntime-migraphx", "migraphx"), ("onnxruntime-gpu", "tensorrt")):
+        try:
+            version(dist)
+            return device
+        except PackageNotFoundError:
+            pass
+    return "cpu"
 
 
 def enumerate_gpus() -> list[dict]:
@@ -189,6 +205,11 @@ def ensure_ort_runtime(device: str, notify: Callable[[str], None]) -> None:
         dml_str = str(DML_ORT_DIR)
         if dml_str not in sys.path:
             sys.path.insert(0, dml_str)
+    elif device == "migraphx":
+        import onnxruntime
+
+        if "MIGraphXExecutionProvider" not in onnxruntime.get_available_providers():
+            raise RuntimeError("MIGraphX needs onnxruntime-migraphx and the system MIGraphX package: see docs/setup.md.")
     elif device in ("tensorrt", "cuda") and ort_mod is not None:
         if "CUDAExecutionProvider" not in ort_mod.get_available_providers():
             raise RuntimeError(

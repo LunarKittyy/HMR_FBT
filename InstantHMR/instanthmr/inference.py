@@ -19,7 +19,7 @@ FOCAL_FALLBACK_DIAG = 1.05
 # The kinematic-fit graphs' crop scales (0.9 and 0.7 of the box) were chosen on ground-truth person boxes; RF-DETR's
 # boxes are tighter (median long side 0.866 of the ground-truth box), so they are enlarged by this factor first.
 DETECTOR_TO_GT_BOX = 1 / 0.866
-DEVICES = ("cuda", "tensorrt", "directml", "cpu", "coreml")
+DEVICES = ("cuda", "tensorrt", "directml", "migraphx", "cpu", "coreml")
 
 
 @dataclass
@@ -79,9 +79,26 @@ def providers_for(device: str, max_batch: int = 1, image_size: int = 288,
         if "DmlExecutionProvider" not in available:
             raise RuntimeError("DirectML is not available in this onnxruntime build: install onnxruntime-directml")
         return [("DmlExecutionProvider", {"device_id": device_id}), "CPUExecutionProvider"]
+    if device == "migraphx":
+        if "MIGraphXExecutionProvider" not in available:
+            raise RuntimeError("MIGraphX is not available in this onnxruntime build: install onnxruntime-migraphx")
+        return migraphx_providers(device_id)
     if device == "coreml" and "CoreMLExecutionProvider" in available:
         return ["CoreMLExecutionProvider", "CPUExecutionProvider"]
     return ["CPUExecutionProvider"]
+
+
+def migraphx_providers(device_id: int = 0) -> list:
+    """MIGraphX in fp16 with compiled programs cached under models/, so only the first load compiles (about a minute)."""
+    import os
+
+    from .models import MODELS_DIR
+
+    os.environ.setdefault("MIGRAPHX_DISABLE_PASSES", "rewrite_reshapes")    # MIGraphX 2.14 fails on the fit graphs in this pass
+    cache = MODELS_DIR / "migraphx_cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    return [("MIGraphXExecutionProvider", {"device_id": device_id, "migraphx_fp16_enable": "1",
+                                           "migraphx_model_cache_dir": str(cache)}), "CPUExecutionProvider"]
 
 
 class InstantHMR:
@@ -110,6 +127,9 @@ class InstantHMR:
         options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         options.log_severity_level = 3
         options.add_session_config_entry("session.intra_op.allow_spinning", "0")  # idle threads busy-wait otherwise, starving the other models and the game
+        if device == "migraphx":                         # MIGraphX compiles static shapes: run one crop or person at a time
+            options.add_free_dimension_override_by_name("batch", 1)
+            max_batch = 1
         if device == "directml":
             options.enable_mem_pattern = False
             options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
@@ -129,6 +149,7 @@ class InstantHMR:
         self.provider = self.network.get_providers()[0]
         self.focal = focal
         self.max_batch = max_batch
+        self.device = device
         self.pose_filter = pose_filter
         self.device_id = device_id
         self._binding = None
@@ -141,6 +162,8 @@ class InstantHMR:
             body_providers = [("CUDAExecutionProvider", {"device_id": device_id, "enable_cuda_graph": "1"}), "CPUExecutionProvider"]
         elif device == "directml":
             body_providers = [("DmlExecutionProvider", {"device_id": device_id}), "CPUExecutionProvider"]
+        elif device == "migraphx":
+            body_providers = migraphx_providers(device_id)
         else:
             body_providers = providers_for("cpu")
         self.body = ort.InferenceSession(str(body_path), sess_options=options, providers=body_providers)
@@ -230,7 +253,7 @@ class InstantHMR:
             self.body.run_with_iobinding(self._body_binding)
             outs = self._body_binding.get_outputs()
             return outs[0].numpy(), outs[1].numpy()
-        if self._body_binding is not None and len(mhr_params) > 1:      # the CUDA graph was captured at batch 1
+        if (self.device == "migraphx" or self._body_binding is not None) and len(mhr_params) > 1:  # static batch, or a CUDA graph captured at batch 1
             runs = [self._run_body(mhr_params[i:i + 1], shape_params[i:i + 1]) for i in range(len(mhr_params))]
             return np.concatenate([r[0] for r in runs]), np.concatenate([r[1] for r in runs])
         return self.body.run(["joints_3d", "vertices"], {"mhr_params": mhr_params, "shape_params": shape_params})
