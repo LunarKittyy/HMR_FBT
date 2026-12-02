@@ -38,26 +38,16 @@ def extract_trackers(
     scale: float = 1.0,
     leg_scale: float = 1.0,
     knee_straighten: float = 0.0,
-    depth_offset: float = 0.0,
     offset_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0),
-    depth_z: float | None = None,
-    vertices_cam: np.ndarray | None = None,
+    vertices_local: np.ndarray | None = None,
+    cam_trans: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
     """Extract VRChat tracker positions and 3-DOF orientation vectors in Unity coords."""
     j = np.asarray(joints_3d_cam, np.float32)
-    z_shift = 0.0
-    if depth_z is not None:
-        torso_z = float(np.median(j[[
-            JOINT_IDX["left_shoulder"], JOINT_IDX["right_shoulder"],
-            JOINT_IDX["left_hip"], JOINT_IDX["right_hip"],
-        ], 2]))
-        z_shift = float(depth_z) - torso_z
-        j = j.copy()
-        j[:, 2] += z_shift
 
     # OpenCV (+X right, +Y down, +Z forward) -> Unity front-facing (-X, -Y, -Z)
     rot = rot_pitch_roll(pitch_deg, roll_deg, yaw_deg)
-    off_arr = np.array([float(offset_xyz[0]), float(offset_xyz[1]), float(offset_xyz[2]) + float(depth_offset)], np.float32)
+    off_arr = np.array([float(offset_xyz[0]), float(offset_xyz[1]), float(offset_xyz[2])], np.float32)
     u = (-j @ rot.T) * float(scale) + off_arr
 
     pelvis = 0.5 * (u[JOINT_IDX["left_hip"]] + u[JOINT_IDX["right_hip"]])
@@ -73,11 +63,9 @@ def extract_trackers(
     hips_right = u[JOINT_IDX["right_hip"]] - u[JOINT_IDX["left_hip"]]
     chest_right = u[JOINT_IDX["right_shoulder"]] - u[JOINT_IDX["left_shoulder"]]
 
-    if vertices_cam is not None and len(vertices_cam) > max(_CHEST_BACK_V, _PELVIS_BACK_V):
-        v = np.asarray(vertices_cam[[_CHEST_FRONT_V, _CHEST_BACK_V, _PELVIS_FRONT_V, _PELVIS_BACK_V]], np.float32)
-        if z_shift != 0.0:
-            v = v.copy()
-            v[:, 2] += z_shift
+    if vertices_local is not None and cam_trans is not None and len(vertices_local) > max(_CHEST_BACK_V, _PELVIS_BACK_V):
+        # Index the four rows first so the full vertex array is never translated
+        v = np.asarray(vertices_local[[_CHEST_FRONT_V, _CHEST_BACK_V, _PELVIS_FRONT_V, _PELVIS_BACK_V]] + cam_trans, np.float32)
         uv = (-v @ rot.T) * float(scale) + off_arr
         chest = 0.5 * (uv[0] + uv[1])
         pelvis = 0.5 * (uv[2] + uv[3])
@@ -317,7 +305,6 @@ class VRChatOSCStreamer:
         accel_strength: float = 0.0,
         timestamp: float | None = None,
         offsets: dict[str, tuple[float, float, float, float, float, float]] | None = None,
-        deadzone_cm: float = 0.0,
         deadzone_px: float = 0.0,
         focal_px: float = 1081.37,
     ) -> None:
@@ -329,8 +316,7 @@ class VRChatOSCStreamer:
             dz_m = float(deadzone_px) * approx_depth / max(200.0, float(focal_px))
             dz_deg = float(deadzone_px) * 0.4
         else:
-            dz_m = max(0.0, float(deadzone_cm)) / 100.0
-            dz_deg = max(0.0, float(deadzone_cm)) * 1.5
+            dz_m = dz_deg = 0.0
 
         def _pos(key):
             return self._deadzone_pos(key, _apply_pos_off(trackers[key], off.get(key)), dz_m)

@@ -190,6 +190,14 @@ class _Tracks:
         return [self.tracks[t] for t in ids]
 
 
+def _filter_for(track: dict, name: str, make):
+    """The track's filter `name`, built with `make()` only when it is missing."""
+    f = track["filters"].get(name)
+    if f is None:
+        f = track["filters"][name] = make()
+    return f
+
+
 class PoseFilter:
     """`pose_filter(boxes, mhr_params, timestamp)` returns the parameters with the pose filtered per person.
 
@@ -225,7 +233,7 @@ class PoseFilter:
             timestamp = self._clock
         out = np.array(mhr_params, np.float32, copy=True)
         for i, track in enumerate(self._tracks.assign(boxes)):
-            f = track["filters"].setdefault("pose", _make_pose_filter(self.kind, self.strength))
+            f = _filter_for(track, "pose", lambda: _make_pose_filter(self.kind, self.strength))
             out[i, POSE] = f(out[i, POSE], timestamp)
         return out
 
@@ -276,11 +284,10 @@ class TemporalSmoother:
                 if value is None:
                     continue
                 if self.kind == "adaptive-kalman":
-                    qs, qm, rm = _kalman_params(self.strength, is_trans=(name == "cam_trans"))
-                    f = track["filters"].setdefault(name, _AdaptiveKalman(qs, qm, rm, angles=False))
+                    f = _filter_for(track, name, lambda: _AdaptiveKalman(
+                        *_kalman_params(self.strength, is_trans=(name == "cam_trans")), angles=False))
                 else:
-                    mincutoff, beta = self._params_for(name)
-                    f = track["filters"].setdefault(name, _OneEuro(mincutoff, beta))
+                    f = _filter_for(track, name, lambda: _OneEuro(*self._params_for(name)))
                 fields[name] = f(value, timestamp)
             out.append(replace(person, **fields))
         return out

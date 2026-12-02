@@ -7,6 +7,7 @@ import threading
 import time
 import tkinter as tk
 from tkinter import ttk
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -36,8 +37,6 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         self._fps_ts: list[float] = []
         self._stats = {"det_ms": 0.0, "hmr_ms": 0.0, "persons": 0, "fps": 0.0}
         self._last_3d_result = None
-        self._last_vrc_trackers = None
-        self._last_raw_joints = None
         self._calib_frames: list[np.ndarray] = []
         self._calib_waiting_tpose = False
         self._calib_prev_joints: np.ndarray | None = None
@@ -54,10 +53,15 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         self._ui_scheduled = False
         self._pipeline_lock = threading.Lock()
         self._reload_after_id = None
+        self._focal_after_id = None
         self._reloading_models = False
         self._camera_dirty = threading.Event()
+        self._worker = None
+        self._osc_error = None
+        self._rt = SimpleNamespace()
 
         self._build_ui()
+        self._refresh_realtime()
         self._default_settings = self._snapshot_settings()
         self._load_settings()
         self._bind_realtime_settings()
@@ -318,6 +322,22 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         "vrc_low_latency", "vrc_cam_drain", "vrc_high_prio", "vrc_target_fps", "vrc_lead_ms", "vrc_accel_strength",
     )
 
+    # Settings the worker thread reads each frame, as a plain snapshot so it never touches Tk variables.
+    _RT_FIELDS = {
+        **dict.fromkeys((
+            "mirror", "ovl_skeleton", "ovl_filtered_skeleton", "ovl_boxes", "ovl_timings", "vrc_osc_enabled",
+            "vrc_head", "vrc_head_rot", "vrc_hips", "vrc_feet", "vrc_foot_rot", "vrc_knees", "vrc_chest",
+            "vrc_elbows", "vrc_low_latency", "vrc_cam_drain",
+        ), bool),
+        **dict.fromkeys((
+            "pose_filter_strength", "vrc_pitch", "vrc_roll", "vrc_yaw", "vrc_scale", "vrc_leg_scale",
+            "vrc_knee_straighten", "vrc_off_x", "vrc_off_y", "vrc_off_z", "vrc_deadzone_px", "vrc_lead_ms",
+            "vrc_accel_strength",
+        ), float),
+        "camera": int, "vrc_target_fps": int, "pose_filter": str,
+        "vrc_real_height": lambda text: float(text) if text.strip() else None,
+    }
+
     def _snapshot_settings(self) -> dict:
         return {
             "vars": {k: getattr(self, k).get() for k in self._SETTING_VARS},
@@ -372,17 +392,29 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         except ValueError:
             raise ValueError("Focal length must be a number")
 
+    def _refresh_realtime(self) -> None:
+        """Copy the realtime variables into the snapshot, keeping the last good value of any invalid field."""
+        for name, convert in self._RT_FIELDS.items():
+            try:
+                setattr(self._rt, name, convert(getattr(self, name).get()))
+            except Exception:
+                pass
+
     def _current_pose_filter(self) -> tuple[str | None, float]:
-        kind = self.pose_filter.get()
-        strength = float(self.pose_filter_strength.get())
+        kind = self._rt.pose_filter
+        strength = self._rt.pose_filter_strength
         if kind == "none" or strength <= 0.0:
             return None, strength
         return kind, strength
 
     def _bind_realtime_settings(self) -> None:
+        self._refresh_realtime()
+        for name in self._RT_FIELDS:
+            getattr(self, name).trace_add("write", lambda *_: self._refresh_realtime())
         for var in (self.pose_filter, self.pose_filter_strength,
-                    self.det_conf, self.det_stride, self.max_persons, self.focal):
+                    self.det_conf, self.det_stride, self.max_persons):
             var.trace_add("write", lambda *_: self._apply_realtime_settings())
+        self.focal.trace_add("write", lambda *_: self._schedule_focal())
         for var in (self.model, self.fit, self.device, self.gpu, self.detector):
             var.trace_add("write", lambda *_: self._schedule_model_reload())
         self.camera.trace_add("write", lambda *_: self._on_camera_change())
@@ -463,6 +495,21 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         finally:
             self._reloading_models = False
 
+    def _schedule_focal(self) -> None:
+        if self._focal_after_id is not None:
+            self.after_cancel(self._focal_after_id)
+        self._focal_after_id = self.after(400, self._apply_focal)
+
+    def _apply_focal(self) -> None:
+        self._focal_after_id = None
+        pipeline = self.process
+        if pipeline is None:
+            return
+        try:
+            pipeline.hmr.focal = self._parse_focal()
+        except Exception:
+            pass
+
     def _apply_realtime_settings(self) -> None:
         pipeline = self.process
         if pipeline is None:
@@ -493,10 +540,6 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
                 self._schedule_model_reload()
             else:
                 pipeline.detector.max_persons = mp
-        except Exception:
-            pass
-        try:
-            pipeline.hmr.focal = self._parse_focal()
         except Exception:
             pass
         try:
@@ -579,7 +622,8 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         msg = "Opening camera..." if models_cached else "Loading models (first run downloads weights into models/)..."
         self.status.set(msg)
         self._show_message(msg)
-        threading.Thread(target=self._worker_thread, daemon=True).start()
+        self._worker = threading.Thread(target=self._worker_thread, daemon=True)
+        self._worker.start()
 
     def _worker_thread(self) -> None:
         try:
@@ -592,6 +636,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
             self.after(0, self._stopped)
             return
         self.process = pipeline
+        self._starting = False
         self._run(pipeline)
 
     def stop(self) -> None:
@@ -619,8 +664,14 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
 
     # ---------------- Capture Loop ----------------
     def _run(self, pipeline) -> None:
-        cap = open_camera(int(self.camera.get()))
+        from .calibration import calibrate_from_joints, calibrate_touch_toes, detect_tpose
+        from .osc import VRChatOSCStreamer, extract_trackers
+        from instanthmr.smoothing import TemporalSmoother
+
+        rt = self._rt
+        cap = grabber = None
         try:
+            cap = open_camera(rt.camera)
             self.after(0, lambda: self.status.set("Warming up camera..."))
             self.after(0, lambda: self._show_message("Warming up camera..."))
 
@@ -634,13 +685,12 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
                     raise RuntimeError("Camera timed out. Close other apps using the camera and retry.")
                 time.sleep(0.1)
             if self.stop_event.is_set():
-                cap.release()
                 return
 
             self.after(0, lambda: self._set_state("running"))
             self.after(0, lambda: self.status.set("Tracking active"))
 
-            grabber = CameraGrabber(cap, drain_var=self.vrc_cam_drain)
+            grabber = CameraGrabber(cap, drain=lambda: rt.vrc_cam_drain)
             last_seq = -1
             frame_i = 0
             last_frame_ts = time.perf_counter()
@@ -649,9 +699,8 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
                     if self._camera_dirty.is_set():
                         self._camera_dirty.clear()
                         grabber.stop()
-                        cap.release()
-                        cap = open_camera(int(self.camera.get()))
-                        grabber = CameraGrabber(cap, drain_var=self.vrc_cam_drain)
+                        cap = open_camera(rt.camera)
+                        grabber = CameraGrabber(cap, drain=lambda: rt.vrc_cam_drain)
                         last_seq = -1
                         last_frame_ts = time.perf_counter()
                         self.after(0, lambda: self.status.set("Switched camera"))
@@ -661,7 +710,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
                     if bgr is None:
                         if time.perf_counter() - last_frame_ts > 10.0:
                             raise RuntimeError("Camera stopped delivering frames.")
-                        time.sleep(0.001)
+                        grabber.wait_for_frame(last_seq, 0.05)
                         continue
 
                     last_seq = seq
@@ -669,7 +718,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
                     last_frame_ts = t_frame_start
                     frame_i += 1
 
-                    if self.mirror.get():
+                    if rt.mirror:
                         bgr = cv2.flip(bgr, 1)
                     rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
 
@@ -680,18 +729,16 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
                             result = active_pipe(rgb, now_ts)
                         kind, strength = self._current_pose_filter()
                         if kind is not None and strength > 0.0:
-                            if self._smoother is None or getattr(self._smoother, "kind", None) != kind:
-                                from instanthmr.smoothing import TemporalSmoother
-                                self._smoother = TemporalSmoother(fields=("cam_trans",), strength=strength, kind=kind)
-                            result.persons = self._smoother(result.persons, now_ts)
+                            smoother = self._smoother
+                            if smoother is None or getattr(smoother, "kind", None) != kind:
+                                smoother = self._smoother = TemporalSmoother(fields=("cam_trans",), strength=strength, kind=kind)
+                            result.persons = smoother(result.persons, now_ts)
                     except Exception as e:
                         raise RuntimeError(f"Pipeline error: {e}")
 
                     if result.persons:
-                        from .calibration import calibrate_from_joints, calibrate_touch_toes, detect_tpose
-                        from .osc import VRChatOSCStreamer, extract_trackers
-                        raw_j = result.persons[0].joints_3d_cam
-                        self._last_raw_joints = raw_j
+                        person = result.persons[0]
+                        raw_j = person.joints_3d_cam
 
                         if self._calib_waiting_tpose:
                             ok_tp, hint = detect_tpose(raw_j, self._calib_prev_joints)
@@ -714,15 +761,13 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
                                 self._calibrating = False
                                 self._calib_frames = []
                                 if mode == "toes":
-                                    ls = calibrate_touch_toes(frames, float(self.vrc_pitch.get()), float(self.vrc_roll.get()))
+                                    ls = calibrate_touch_toes(frames, rt.vrc_pitch, rt.vrc_roll)
                                     self.after(0, lambda val=ls: (
                                         self.vrc_leg_scale.set(val),
                                         self.status.set(f"Calibrated leg scale: {val}"),
                                     ))
                                 else:
-                                    rh_s = self.vrc_real_height.get().strip()
-                                    rh = float(rh_s) if rh_s else None
-                                    pitch_d, roll_d, depth_d, sc = calibrate_from_joints(frames, real_height_m=rh)
+                                    pitch_d, roll_d, depth_d, sc = calibrate_from_joints(frames, real_height_m=rt.vrc_real_height)
 
                                     def _apply_cal(p=pitch_d, r=roll_d, d=depth_d, s=sc):
                                         self.vrc_pitch.set(p)
@@ -737,51 +782,52 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
 
                                     self.after(0, _apply_cal)
 
-                        self._last_vrc_trackers = extract_trackers(
+                        trackers = extract_trackers(
                             raw_j,
-                            pitch_deg=float(self.vrc_pitch.get()),
-                            roll_deg=float(self.vrc_roll.get()),
-                            yaw_deg=float(self.vrc_yaw.get()),
-                            scale=float(self.vrc_scale.get()),
-                            leg_scale=float(self.vrc_leg_scale.get()),
-                            knee_straighten=float(self.vrc_knee_straighten.get()),
-                            offset_xyz=(
-                                float(self.vrc_off_x.get()),
-                                float(self.vrc_off_y.get()),
-                                float(self.vrc_off_z.get()),
-                            ),
-                            vertices_cam=result.persons[0].vertices_cam,
+                            pitch_deg=rt.vrc_pitch,
+                            roll_deg=rt.vrc_roll,
+                            yaw_deg=rt.vrc_yaw,
+                            scale=rt.vrc_scale,
+                            leg_scale=rt.vrc_leg_scale,
+                            knee_straighten=rt.vrc_knee_straighten,
+                            offset_xyz=(rt.vrc_off_x, rt.vrc_off_y, rt.vrc_off_z),
+                            vertices_local=person.vertices_local,
+                            cam_trans=person.cam_trans,
                         )
-                        if self.vrc_osc_enabled.get():
-                            if self._osc_streamer is None:
-                                self._osc_streamer = VRChatOSCStreamer()
-                            self._osc_streamer.send(
-                                self._last_vrc_trackers,
-                                head=bool(self.vrc_head.get()),
-                                head_rot=bool(self.vrc_head_rot.get()),
-                                hips=bool(self.vrc_hips.get()),
-                                feet=bool(self.vrc_feet.get()),
-                                foot_rot=bool(self.vrc_foot_rot.get()),
-                                knees=bool(self.vrc_knees.get()),
-                                chest=bool(self.vrc_chest.get()),
-                                elbows=bool(self.vrc_elbows.get()),
-                                lead_ms=float(self.vrc_lead_ms.get()),
-                                accel_strength=float(self.vrc_accel_strength.get()),
-                                timestamp=now_ts,
-                                offsets={k: tuple(v) for k, v in self._vrc_offsets.items()},
-                                deadzone_px=float(self.vrc_deadzone_px.get()),
-                                focal_px=float(getattr(result.persons[0], "focal_length", 1081.37)),
-                            )
-                    else:
-                        self._last_vrc_trackers = None
+                        if rt.vrc_osc_enabled:
+                            try:
+                                if self._osc_streamer is None:
+                                    self._osc_streamer = VRChatOSCStreamer()
+                                self._osc_streamer.send(
+                                    trackers,
+                                    head=rt.vrc_head,
+                                    head_rot=rt.vrc_head_rot,
+                                    hips=rt.vrc_hips,
+                                    feet=rt.vrc_feet,
+                                    foot_rot=rt.vrc_foot_rot,
+                                    knees=rt.vrc_knees,
+                                    chest=rt.vrc_chest,
+                                    elbows=rt.vrc_elbows,
+                                    lead_ms=rt.vrc_lead_ms,
+                                    accel_strength=rt.vrc_accel_strength,
+                                    timestamp=now_ts,
+                                    offsets={k: tuple(v) for k, v in self._vrc_offsets.items()},
+                                    deadzone_px=rt.vrc_deadzone_px,
+                                    focal_px=float(getattr(person, "focal_length", 1081.37)),
+                                )
+                                self._osc_error = None
+                            except Exception as e:
+                                if str(e) != self._osc_error:
+                                    self._osc_error = str(e)
+                                    print(f"OSC send failed: {e}")
 
                     self._record_stats(result)
-                    preview_stride = 4 if self.vrc_low_latency.get() else 1
+                    preview_stride = 4 if rt.vrc_low_latency else 1
                     if frame_i % preview_stride == 0:
                         self._draw_2d_overlay(bgr, result)
                         self._schedule_ui_update(bgr, result)
 
-                    tfps = int(self.vrc_target_fps.get())
+                    tfps = rt.vrc_target_fps
                     if tfps > 0:
                         rem = (1.0 / tfps) - (time.perf_counter() - t_frame_start)
                         if rem > 0.001:
@@ -791,7 +837,8 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         except Exception as e:
             self.after(0, lambda e=e: self._fail(str(e)))
         finally:
-            cap.release()
+            if grabber is None and cap is not None:
+                cap.release()
             with self._pipeline_lock:
                 if self.process is not None and self.process is not pipeline:
                     self.process.close()
@@ -834,6 +881,10 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
 
     def _on_close(self) -> None:
         self.stop_event.set()
+        deadline = time.perf_counter() + 2.0
+        while self._worker is not None and self._worker.is_alive() and time.perf_counter() < deadline:
+            self.update()   # lets the worker's pending after() calls finish instead of blocking on this thread
+            self._worker.join(0.02)
         self.destroy()
 
     def run(self) -> None:

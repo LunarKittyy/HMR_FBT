@@ -124,7 +124,7 @@ class TabsMixin:
         f.combo(
             "Inference backend", self.device_label, [RUNTIME_LABELS[d] for d in DEVICES],
             tip=(
-                "Hardware backend for InstantHMR. TensorRT is fastest on NVIDIA GTX 10xx–RTX 50xx (builds a cache on first run); "
+                "Hardware backend for InstantHMR. TensorRT is fastest on NVIDIA GTX 10xx to RTX 50xx (builds a cache on first run); "
                 "CUDA supports NVIDIA GPUs compatible with CUDA 12.8; DirectML supports AMD, Intel, and integrated GPUs on Windows; "
                 "CPU runs without a GPU."
             ),

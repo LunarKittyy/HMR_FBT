@@ -11,10 +11,10 @@ import cv2
 class CameraGrabber:
     """Reads camera frames on a dedicated thread so cap.read() never stalls inference."""
 
-    def __init__(self, cap, drain_var=None):
+    def __init__(self, cap, drain=lambda: False):
         self.cap = cap
-        self.drain_var = drain_var
-        self.lock = threading.Lock()
+        self.drain = drain
+        self.cond = threading.Condition()
         self.frame = None
         self.seq = 0
         self.stopped = False
@@ -23,7 +23,7 @@ class CameraGrabber:
 
     def _loop(self) -> None:
         while not self.stopped:
-            if self.drain_var is not None and self.drain_var.get():
+            if self.drain():
                 for _ in range(3):
                     t0 = time.perf_counter()
                     if not self.cap.grab() or (time.perf_counter() - t0) > 0.002:
@@ -32,21 +32,30 @@ class CameraGrabber:
             else:
                 ok, bgr = self.cap.read()
             if ok and bgr is not None and bgr.size > 0:
-                with self.lock:
+                with self.cond:
                     self.frame = bgr
                     self.seq += 1
+                    self.cond.notify_all()
             else:
                 time.sleep(0.005)
 
     def read_latest(self, last_seq: int):
-        with self.lock:
+        with self.cond:
             if self.seq == last_seq or self.frame is None:
                 return None, last_seq
             return self.frame, self.seq
 
+    def wait_for_frame(self, last_seq: int, timeout: float) -> None:
+        """Block until a frame newer than last_seq arrives or the timeout expires."""
+        with self.cond:
+            self.cond.wait_for(lambda: self.frame is not None and self.seq != last_seq, timeout)
+
     def stop(self) -> None:
+        """Stop the read thread, then release the camera once nothing can still be reading it."""
         self.stopped = True
-        self.thread.join(timeout=1.0)
+        self.thread.join(timeout=2.0)
+        if not self.thread.is_alive():
+            self.cap.release()
 
 
 def open_camera(index: int):

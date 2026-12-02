@@ -5,7 +5,8 @@ import tkinter as tk
 
 import cv2
 import numpy as np
-from instanthmr.skeleton import NUM_JOINTS, SKELETON_EDGES
+from PIL import Image, ImageTk
+from instanthmr.skeleton import SKELETON_EDGES
 
 from .ui import BORDER, MUTED, VIEWPORT_BG
 
@@ -16,22 +17,22 @@ BODY_EDGES = [
 ]
 BODY_JOINTS = list(range(21)) + [41, 62] + list(range(63, 70))
 FULL_EDGES = SKELETON_EDGES
-FULL_JOINTS = list(range(NUM_JOINTS))
 
 
 class ViewportMixin:
     def _draw_2d_overlay(self, bgr: np.ndarray, result) -> None:
+        rt = self._rt
         thick = max(2, round(min(bgr.shape[:2]) / 400))
         for p in result.persons:
             j = p.joints_2d
             x1, y1, x2, y2 = p.bbox.astype(int)
-            if self.ovl_boxes.get():
+            if rt.ovl_boxes:
                 cv2.rectangle(bgr, (x1, y1), (x2, y2), (59, 130, 246), thick)
                 cv2.putText(
                     bgr, f"{p.confidence:.2f}", (x1, max(0, y1 - 8)),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5, (59, 130, 246), 1, cv2.LINE_AA,
                 )
-            if self.ovl_skeleton.get():
+            if rt.ovl_skeleton:
                 pts = j.astype(int)
                 for a, b in BODY_EDGES:
                     if a < len(pts) and b < len(pts):
@@ -39,7 +40,7 @@ class ViewportMixin:
                 for idx in BODY_JOINTS:
                     if idx < len(pts):
                         cv2.circle(bgr, tuple(pts[idx]), thick + 1, (250, 165, 96), -1, cv2.LINE_AA)
-            if self.ovl_filtered_skeleton.get():
+            if rt.ovl_filtered_skeleton:
                 j3 = getattr(p, "joints_3d_cam", None)
                 f_px = float(getattr(p, "focal_length", 0.0) or 0.0)
                 if j3 is not None and len(j3) > 0 and f_px > 1.0:
@@ -54,7 +55,7 @@ class ViewportMixin:
                         if idx < len(u3):
                             cv2.circle(bgr, (int(u3[idx]), int(v3[idx])), thick + 1, (80, 185, 255), -1, cv2.LINE_AA)
 
-        if not self.ovl_timings.get():
+        if not rt.ovl_timings:
             return
         is_async = self.process is not None and getattr(self.process, "async_detector", False)
         total = result.hmr_ms if is_async else (result.detector_ms + result.hmr_ms)
@@ -67,9 +68,8 @@ class ViewportMixin:
         ]
         scale = max(0.5, min(bgr.shape[:2]) / 1200)
         line_h = int(22 * scale)
-        panel = bgr.copy()
-        cv2.rectangle(panel, (8, 8), (int(220 * scale) + 12, 16 + line_h * len(lines)), (15, 15, 18), -1)
-        cv2.addWeighted(panel, 0.6, bgr, 0.4, 0, bgr)
+        roi = bgr[8:16 + line_h * len(lines) + 1, 8:int(220 * scale) + 12 + 1]
+        cv2.addWeighted(np.full_like(roi, (15, 15, 18)), 0.6, roi, 0.4, 0, roi)
         for k, line in enumerate(lines):
             cv2.putText(
                 bgr, line, (14, 14 + line_h * (k + 1)), cv2.FONT_HERSHEY_SIMPLEX,
@@ -92,8 +92,6 @@ class ViewportMixin:
             self._show_frame(bgr)
             if self.ovl_3d_skeleton.get():
                 self._show_3d(result)
-            else:
-                self._draw_3d_empty()
 
     def _show_frame(self, bgr: np.ndarray) -> None:
         h, w = bgr.shape[:2]
@@ -104,7 +102,6 @@ class ViewportMixin:
                 bgr = cv2.resize(bgr, (int(w * scale), int(h * scale)))
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
         rh, rw = rgb.shape[:2]
-        from PIL import Image, ImageTk
         pil_img = Image.fromarray(rgb)
         if self._photo is None or self._photo_size != (rw, rh):
             self._photo = ImageTk.PhotoImage(pil_img)
@@ -131,6 +128,7 @@ class ViewportMixin:
             self._sash_h.pack_forget()
             self._p3d_card.pack_forget()
             self._preview_card.pack_configure(fill="both", expand=True)
+            self._draw_3d_empty()
 
     def _on_3d_resize(self) -> None:
         self.after(30, lambda: self._show_3d(self._last_3d_result) if self._last_3d_result is not None

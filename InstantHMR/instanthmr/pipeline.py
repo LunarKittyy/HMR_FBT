@@ -1,7 +1,6 @@
 """Person detection followed by InstantHMR, with per-stage timings."""
 from __future__ import annotations
 
-import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
@@ -99,7 +98,6 @@ class PosePipeline:
         self._miss_counts: list[int] = []
         self._det_executor = ThreadPoolExecutor(max_workers=1) if async_detector else None
         self._det_future: Future | None = None
-        self._det_lock = threading.Lock()
         self._last_det_ms = 0.0
 
     def close(self) -> None:
@@ -109,7 +107,7 @@ class PosePipeline:
 
     def _run_detector_timed(self, image_rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
         t0 = time.perf_counter()
-        with self._det_lock:
+        with self.detector.lock:
             boxes, scores = self.detector(image_rgb)
         return boxes, scores, (time.perf_counter() - t0) * 1000.0
 
@@ -171,7 +169,8 @@ class PosePipeline:
             t0 = time.perf_counter()
             stride = max(1, self.detector_stride)
             if self._frame % stride == 0 or len(self._boxes) == 0:
-                self._boxes, self._scores = self.detector(image_rgb)
+                with self.detector.lock:
+                    self._boxes, self._scores = self.detector(image_rgb)
             det_ms = (time.perf_counter() - t0) * 1000
         else:
             if self._det_future is not None and self._det_future.done():
@@ -194,6 +193,7 @@ class PosePipeline:
                 )
                 if need_det:
                     self._det_future = self._det_executor.submit(self._run_detector_timed, image_rgb.copy())
+            det_ms = self._last_det_ms
 
         t1 = time.perf_counter()
         persons = self.hmr.predict(image_rgb, self._boxes, self._scores, timestamp=timestamp)

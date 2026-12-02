@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import logging
+import threading
 import warnings
 
+import cv2
 import numpy as np
+from PIL import Image
 
 VARIANTS = {"nano": "RFDETRNano", "small": "RFDETRSmall", "medium": "RFDETRMedium",
             "base": "RFDETRBase", "large": "RFDETRLarge"}
@@ -44,12 +47,10 @@ class PersonDetector:
                 warnings.simplefilter("ignore")
                 self.model.optimize_for_inference()
         self.confidence, self.max_persons = confidence, max_persons
+        self._inference_mode = torch.inference_mode
+        self.lock = threading.Lock()    # serialises calls when several pipelines share this detector
 
     def __call__(self, image_rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        import cv2
-        from PIL import Image
-        import torch
-
         h, w = image_rgb.shape[:2]
         scale_x = scale_y = 1.0
         img_in = image_rgb
@@ -59,7 +60,7 @@ class PersonDetector:
             img_in = cv2.resize(image_rgb, (nw, nh), interpolation=cv2.INTER_LINEAR)
             scale_x, scale_y = w / nw, h / nh
 
-        with torch.inference_mode():
+        with self._inference_mode():
             det = self.model.predict(Image.fromarray(img_in), threshold=self.confidence)
         keep = det.class_id == COCO_PERSON if det.class_id is not None else np.zeros(len(det), bool)
         boxes, scores = det.xyxy[keep].astype(np.float32), det.confidence[keep].astype(np.float32)
