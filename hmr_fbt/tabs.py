@@ -166,7 +166,7 @@ class TabsMixin:
         f.section("Camera and filtering")
         self.camera = tk.IntVar(value=0)
         f.spinbox(
-            "Camera index", self.camera, 0, 9, 1,
+            "Camera index", self.camera, 0, 15, 1,
             tip="Webcam device index (0 is usually your primary webcam). Changes take effect immediately.",
         )
         self.focal = tk.StringVar(value="")

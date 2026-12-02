@@ -187,11 +187,16 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
                 w = w.master
             if w is None or isinstance(w, str):
                 return None
-            w.yview_scroll(-int(event.delta / 120) or (-1 if event.delta > 0 else 1), "units")   # touchpads send small deltas
+            if event.num in (4, 5):                                    # Tk 8.6 on X11
+                step = -1 if event.num == 4 else 1
+            else:
+                step = -int(event.delta / 120) or (-1 if event.delta > 0 else 1)   # touchpads send small deltas
+            w.yview_scroll(step, "units")
             return "break"
 
-        self.bind_all("<MouseWheel>", _wheel, add="+")
-        self.bind_class("TCombobox", "<MouseWheel>", _wheel)                 # scroll the tab, not the selected value
+        for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.bind_all(seq, _wheel, add="+")
+            self.bind_class("TCombobox", seq, _wheel)                 # scroll the tab, not the selected value
 
         def _make_tab(title: str):
             outer = tk.Frame(nb, bg=BG)
