@@ -8,7 +8,10 @@ from tkinter import ttk
 
 from . import CONSOLE_QUEUE
 from .runtime import AUTO_GPU_LABEL, DEVICES, RUNTIME_BY_LABEL, RUNTIME_LABELS, enumerate_gpus
-from .ui import ACCENT, BG, BORDER, INPUT_BG, MUTED, RED, SURFACE, TEXT, VIEWPORT_BG, TabForm, attach_tooltip
+from .ui import (
+    ACCENT, BG, BORDER, PAD, SP_SM, SP_XS, FONT_BODY_BOLD, FONT_CAPTION, FONT_CAPTION_BOLD, FONT_MONO, INPUT_BG, MUTED, RED,
+    SURFACE, TEXT, VIEWPORT_BG, TabForm, attach_tooltip, make_button, make_check,
+)
 
 MODELS = ["nano", "tiny", "small", "medium", "medium-commercial"]
 DETECTORS = ["nano", "small", "medium", "base", "large"]
@@ -24,22 +27,20 @@ TRACKER_KEYS = (
 class TabsMixin:
     def _build_console_tab(self, parent: tk.Frame) -> None:
         toolbar = tk.Frame(parent, bg=SURFACE)
-        toolbar.pack(fill="x", padx=8, pady=(8, 4))
+        toolbar.pack(fill="x", padx=PAD, pady=(PAD, SP_SM))
 
         self._console_autoscroll = tk.BooleanVar(value=True)
-        ttk.Checkbutton(
-            toolbar, text="Auto-scroll", variable=self._console_autoscroll
-        ).pack(side="left")
+        make_check(toolbar, "Auto-scroll", self._console_autoscroll).pack(side="left")
 
         def _clear():
             self._console_text.configure(state="normal")
             self._console_text.delete("1.0", "end")
             self._console_text.configure(state="disabled")
 
-        ttk.Button(toolbar, text="Clear", command=_clear).pack(side="right")
+        make_button(toolbar, "Clear", _clear, pady=SP_XS).pack(side="right")
 
         text_wrap = tk.Frame(parent, bg=BG)
-        text_wrap.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        text_wrap.pack(fill="both", expand=True, padx=PAD, pady=(0, PAD))
 
         sb = ttk.Scrollbar(text_wrap, orient="vertical")
         self._console_text = tk.Text(
@@ -48,8 +49,12 @@ class TabsMixin:
             fg=TEXT,
             insertbackground=TEXT,
             relief="flat",
-            font=("Consolas", 9),
+            font=FONT_MONO,
             wrap="word",
+            highlightthickness=0,
+            bd=0,
+            padx=SP_SM,
+            pady=SP_SM,
             state="disabled",
             yscrollcommand=sb.set,
         )
@@ -124,7 +129,7 @@ class TabsMixin:
         f.combo(
             "Inference backend", self.device_label, [RUNTIME_LABELS[d] for d in DEVICES],
             tip=(
-                "Hardware backend for InstantHMR. TensorRT is fastest on NVIDIA GTX 10xx to RTX 50xx (builds a cache on first run); "
+                "Hardware backend for InstantHMR. TensorRT is fastest on supported NVIDIA GPUs (builds a cache on first run); "
                 "CUDA supports NVIDIA GPUs compatible with CUDA 12.8; DirectML supports AMD, Intel, and integrated GPUs on Windows; "
                 "CPU runs without a GPU."
             ),
@@ -158,7 +163,7 @@ class TabsMixin:
             tip="Minimum confidence required to accept a person detection. Lower this if tracking drops in dim lighting.",
         )
 
-        f.section("Camera & Filtering")
+        f.section("Camera and filtering")
         self.camera = tk.IntVar(value=0)
         f.spinbox(
             "Camera index", self.camera, 0, 9, 1,
@@ -185,7 +190,7 @@ class TabsMixin:
             tip="Ignores tiny tracker movements smaller than this pixel radius (scaled by depth and focal length) to keep limbs still while idle.",
         )
 
-        f.section("Preview Overlays")
+        f.section("Preview overlays")
         self.mirror = tk.BooleanVar(value=True)
         f.check(
             "Mirror camera feed", self.mirror,
@@ -297,7 +302,7 @@ class TabsMixin:
             tip="Shifts all trackers forward or backward in VRChat space (meters).",
         )
 
-        f.section("Active Trackers")
+        f.section("Active trackers")
         self.vrc_head = tk.BooleanVar(value=True)
         f.check(
             "Head position", self.vrc_head,
@@ -323,31 +328,30 @@ class TabsMixin:
 
     def _build_offsets_tab(self, parent: tk.Frame) -> None:
         f = TabForm(parent)
-        f.section("Select Tracker")
+        f.section("Select tracker")
 
         self._vrc_offsets = {k: [0.0] * 6 for k in TRACKER_KEYS}
         self._selected_tracker = tk.StringVar(value="chest")
         self._off_vars = [tk.DoubleVar(value=0.0) for _ in range(6)]
         self._off_syncing = False
 
-        skel_cv = tk.Canvas(
-            parent, bg=VIEWPORT_BG, height=224,
-            highlightthickness=1, highlightbackground=BORDER,
-        )
-        skel_cv.grid(row=f.row, column=0, sticky="ew", padx=14, pady=(2, 8))
+        skel_h = 248
+        skel_cv = tk.Canvas(parent, bg=VIEWPORT_BG, height=skel_h, highlightthickness=0)
+        skel_cv.grid(row=f.row, column=0, sticky="ew", padx=PAD, pady=(SP_XS, SP_SM))
         f.row += 1
         attach_tooltip(skel_cv, "Click any tracker node to fine-tune its individual position and rotation offset.")
 
+        # (x offset from centre, y, label, label side); labels sit beside nodes so no bone crosses them.
         nodes = {
-            "head": (150, 24, "Head"),
-            "chest": (150, 68, "Chest"),
-            "hips": (150, 114, "Hips"),
-            "left_elbow": (90, 74, "L Elbow"),
-            "right_elbow": (210, 74, "R Elbow"),
-            "left_knee": (118, 160, "L Knee"),
-            "right_knee": (182, 160, "R Knee"),
-            "left_foot": (114, 204, "L Foot"),
-            "right_foot": (186, 204, "R Foot"),
+            "head": (0, 26, "Head", "w"),
+            "chest": (0, 70, "Chest", "w"),
+            "hips": (0, 124, "Hips", "w"),
+            "left_elbow": (-64, 104, "L Elbow", "e"),
+            "right_elbow": (64, 104, "R Elbow", "w"),
+            "left_knee": (-30, 172, "L Knee", "e"),
+            "right_knee": (30, 172, "R Knee", "w"),
+            "left_foot": (-34, 222, "L Foot", "e"),
+            "right_foot": (34, 222, "R Foot", "w"),
         }
         edges = [
             ("head", "chest"), ("chest", "hips"),
@@ -356,26 +360,41 @@ class TabsMixin:
             ("left_knee", "left_foot"), ("right_knee", "right_foot"),
         ]
 
-        def _draw_skel():
-            skel_cv.delete("all")
+        def _node_xy(key: str) -> tuple[float, float]:
+            dx, y, _, _ = nodes[key]
+            return skel_cv.winfo_width() / 2 + dx, y
+
+        def _draw_skel(_event=None):
+            from PIL import Image, ImageDraw, ImageTk
+
+            w = max(skel_cv.winfo_width(), 1)
             sel = self._selected_tracker.get()
+            ss = 4    # supersampling factor: Tk canvas shapes are not anti-aliased
+            img = Image.new("RGB", (w * ss, skel_h * ss), VIEWPORT_BG)
+            draw = ImageDraw.Draw(img)
             for a, b in edges:
-                ax, ay, _ = nodes[a]
-                bx, by, _ = nodes[b]
-                skel_cv.create_line(ax, ay, bx, by, fill=BORDER, width=2)
-            for key, (x, y, label) in nodes.items():
+                (ax, ay), (bx, by) = _node_xy(a), _node_xy(b)
+                draw.line((ax * ss, ay * ss, bx * ss, by * ss), fill=BORDER, width=2 * ss)
+            for key in nodes:
+                x, y = _node_xy(key)
                 is_sel = key == sel
-                r = 10 if is_sel else 8
-                skel_cv.create_oval(
-                    x - r, y - r, x + r, y + r,
+                r = (10 if is_sel else 8) * ss
+                draw.ellipse(
+                    (x * ss - r, y * ss - r, x * ss + r, y * ss + r),
                     fill=ACCENT if is_sel else INPUT_BG,
-                    outline="#ffffff" if is_sel else MUTED,
-                    width=2 if is_sel else 1,
+                    outline="#ffffff" if is_sel else MUTED, width=(2 if is_sel else 1) * ss,
                 )
+            skel_cv._photo = ImageTk.PhotoImage(img.resize((w, skel_h), Image.LANCZOS))
+            skel_cv.delete("all")
+            skel_cv.create_image(0, 0, image=skel_cv._photo, anchor="nw")
+            for key, (_, _, label, side) in nodes.items():
+                x, y = _node_xy(key)
+                is_sel = key == sel
+                gap = 16 if is_sel else 14
                 skel_cv.create_text(
-                    x, y + 16, text=label,
+                    x + gap if side == "w" else x - gap, y, text=label, anchor=side,
                     fill=TEXT if is_sel else MUTED,
-                    font=("Segoe UI", 7, "bold" if is_sel else "normal"),
+                    font=FONT_CAPTION_BOLD if is_sel else FONT_CAPTION,
                 )
 
         def _select_node(key: str):
@@ -388,7 +407,8 @@ class TabsMixin:
 
         def _on_skel_click(e):
             best_k, best_d = None, 1e9
-            for key, (x, y, _) in nodes.items():
+            for key in nodes:
+                x, y = _node_xy(key)
                 d = (e.x - x) ** 2 + (e.y - y) ** 2
                 if d < best_d:
                     best_k, best_d = key, d
@@ -396,6 +416,7 @@ class TabsMixin:
                 _select_node(best_k)
 
         skel_cv.bind("<Button-1>", _on_skel_click)
+        skel_cv.bind("<Configure>", _draw_skel)
         self._select_node_fn = _select_node
         _draw_skel()
 
@@ -410,11 +431,11 @@ class TabsMixin:
         for v in self._off_vars:
             v.trace_add("write", _on_off_change)
 
-        f.section("Selected Tracker Offset")
+        f.section("Selected tracker offset")
         tk.Label(
             parent, textvariable=self._selected_tracker, bg=SURFACE, fg=ACCENT,
-            font=("Segoe UI", 9, "bold"), anchor="w",
-        ).grid(row=f.row, column=0, sticky="w", padx=14, pady=(0, 4))
+            font=FONT_BODY_BOLD, anchor="w",
+        ).grid(row=f.row, column=0, sticky="w", padx=PAD, pady=(0, SP_XS))
         f.row += 1
 
         specs = [
@@ -429,7 +450,7 @@ class TabsMixin:
             f.slider(lbl, self._off_vars[idx], lo, hi, res, unit=unit, fmt=fmt, tip=tip)
 
         btn_row = tk.Frame(parent, bg=SURFACE)
-        btn_row.grid(row=f.row, column=0, sticky="ew", padx=14, pady=(6, 14))
+        btn_row.grid(row=f.row, column=0, sticky="ew", padx=PAD, pady=(SP_SM, PAD))
         btn_row.columnconfigure(0, weight=1)
         btn_row.columnconfigure(1, weight=1)
 
@@ -445,24 +466,24 @@ class TabsMixin:
 
         rst_sel = tk.Button(
             btn_row, text="Reset Selected", command=_reset_sel, bg=INPUT_BG, fg=TEXT,
-            relief="flat", font=("Segoe UI", 8), cursor="hand2", pady=5,
+            relief="flat", font=FONT_CAPTION, cursor="hand2", pady=SP_XS,
             highlightthickness=1, highlightbackground=BORDER,
         )
-        rst_sel.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        rst_sel.grid(row=0, column=0, sticky="ew", padx=(0, SP_XS))
         attach_tooltip(rst_sel, "Zero out position and rotation offsets for the currently selected tracker.")
 
         rst_all = tk.Button(
             btn_row, text="Reset All", command=_reset_all, bg=INPUT_BG, fg=RED,
-            relief="flat", font=("Segoe UI", 8), cursor="hand2", pady=5,
+            relief="flat", font=FONT_CAPTION, cursor="hand2", pady=SP_XS,
             highlightthickness=1, highlightbackground=BORDER,
         )
-        rst_all.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+        rst_all.grid(row=0, column=1, sticky="ew", padx=(SP_XS, 0))
         attach_tooltip(rst_all, "Zero out per-tracker offsets for all trackers.")
 
     def _build_advanced_tab(self, parent: tk.Frame) -> None:
         f = TabForm(parent)
 
-        f.section("Latency & Scheduling")
+        f.section("Latency and scheduling")
         self.vrc_low_latency = tk.BooleanVar(value=False)
         f.check(
             "Skip preview frames for lower latency", self.vrc_low_latency,

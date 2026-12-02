@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 import tkinter as tk
-from tkinter import ttk
+from tkinter import font as tkfont, ttk
 from types import SimpleNamespace
 
 import cv2
@@ -16,16 +16,22 @@ from . import APP_VERSION, ROOT_DIR
 from .camera import CameraGrabber, open_camera
 from .runtime import ensure_ort_runtime, ensure_trt_cache, resolve_device_id
 from .tabs import TabsMixin
-from .ui import ACCENT, AMBER, BG, BORDER, GREEN, GREEN_HOVER, INPUT_BG, MUTED, RED, RED_HOVER, SURFACE, TEXT, VIEWPORT_BG, attach_tooltip
+from .ui import (
+    TAB_IDLE, TAB_IDLE_TEXT,
+    init_fonts,
+    ACCENT, AMBER, BG, BORDER, MARGIN, SP_MD, SP_SM, SP_LG, SP_XS, FONT_BODY, FONT_BODY_BOLD, FONT_CAPTION_BOLD, FONT_LARGE, FONT_LARGE_BOLD,
+    FONT_MONO, FONT_TITLE, GREEN, GREEN_HOVER, INPUT_BG, MUTED, RED, RED_HOVER, SURFACE, TEXT, VIEWPORT_BG,
+    attach_tooltip,
+)
 from .viewport import ViewportMixin
 
 
 class App(TabsMixin, ViewportMixin, tk.Tk):
     def __init__(self):
         super().__init__()
+        init_fonts(self)
         self.title(f"HMR_FBT v{APP_VERSION}")
-        self.geometry("1280x820")
-        self.minsize(1060, 680)
+        self._place_window(1280, 820, 1060, 680)
         self.configure(bg=BG)
 
         self.process = None
@@ -67,6 +73,13 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         self._bind_realtime_settings()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
+    def _place_window(self, width: int, height: int, min_w: int, min_h: int) -> None:
+        """Centre the window on screen, shrinking it to fit small displays."""
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        width, height = min(width, sw), min(height, sh - 60)
+        self.minsize(min(min_w, width), min(min_h, height))
+        self.geometry(f"{width}x{height}+{(sw - width) // 2}+{max(0, (sh - 60 - height) // 2)}")
+
     # ---------------- UI ----------------
     def _configure_styles(self) -> None:
         style = ttk.Style(self)
@@ -74,7 +87,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         style.configure(
             "App.TCombobox", fieldbackground=INPUT_BG, background=INPUT_BG,
             foreground=TEXT, arrowcolor=MUTED, bordercolor=BORDER,
-            lightcolor=BORDER, darkcolor=BORDER, padding=5,
+            lightcolor=BORDER, darkcolor=BORDER, padding=(SP_SM, SP_XS),
         )
         style.map(
             "App.TCombobox",
@@ -84,17 +97,32 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         )
         style.configure(
             "App.TSpinbox", fieldbackground=INPUT_BG, background=INPUT_BG,
-            foreground=TEXT, bordercolor=BORDER, arrowcolor=MUTED, arrowsize=12, padding=4,
+            foreground=TEXT, arrowcolor=MUTED, bordercolor=BORDER,
+            lightcolor=BORDER, darkcolor=BORDER, padding=(SP_SM, SP_XS),
         )
-        style.configure("App.TNotebook", background=BG, borderwidth=0, tabmargins=(0, 0, 0, 0))
+        style.map("App.TSpinbox", bordercolor=[("focus", ACCENT)])
+        # clam's notebook client draws a 2px border that insets the panels from the tabs; use a borderless one.
+        if "Plain.Notebook.client" not in style.element_names():
+            style.element_create("Plain.Notebook.client", "from", "default")
+        style.layout("App.TNotebook", [("Plain.Notebook.client", {"sticky": "nswe"})])
         style.configure(
-            "App.TNotebook.Tab", background=SURFACE, foreground=MUTED,
-            padding=(12, 7), font=("Segoe UI", 9, "bold"), borderwidth=0,
+            "App.TNotebook", background=BG, borderwidth=0, tabmargins=(0, 0, 0, 0),
+            bordercolor=BG, lightcolor=BG, darkcolor=BG,
+        )
+        style.configure(
+            "App.TNotebook.Tab", background=TAB_IDLE, foreground=TAB_IDLE_TEXT,
+            padding=(SP_SM, SP_SM), font=FONT_BODY_BOLD, borderwidth=0,
+            bordercolor=BG, lightcolor=BG, darkcolor=BG,
         )
         style.map(
             "App.TNotebook.Tab",
-            background=[("selected", INPUT_BG)],
+            background=[("selected", SURFACE)],
             foreground=[("selected", TEXT)],
+            expand=[("selected", (0, 0, 0, 0))],
+            padding=[("selected", (SP_SM, SP_SM))],
+            bordercolor=[("selected", SURFACE), ("!selected", TAB_IDLE)],
+            lightcolor=[("selected", SURFACE), ("!selected", TAB_IDLE)],
+            darkcolor=[("selected", SURFACE), ("!selected", TAB_IDLE)],
         )
         style.configure(
             "Vertical.TScrollbar", background=SURFACE, troughcolor=BG,
@@ -106,36 +134,41 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
 
         # Header
         header = tk.Frame(self, bg=BG)
-        header.grid(row=0, column=0, sticky="ew", padx=18, pady=(14, 10))
+        header.grid(row=0, column=0, sticky="ew", padx=MARGIN, pady=(MARGIN, SP_MD))
         header.columnconfigure(1, weight=1)
 
         title_box = tk.Frame(header, bg=BG)
         title_box.grid(row=0, column=0, sticky="w")
-        tk.Label(title_box, text="HMR_FBT", bg=BG, fg=TEXT, font=("Segoe UI Semibold", 17)).pack(side="left")
-        tk.Label(title_box, text=f"VRChat Full-Body Tracking · InstantHMR · v{APP_VERSION}", bg=BG, fg=MUTED, font=("Segoe UI", 10)).pack(
-            side="left", padx=(10, 0), pady=(4, 0)
+        tk.Label(title_box, text="HMR_FBT", bg=BG, fg=TEXT, font=FONT_TITLE).pack(side="left", anchor="s")
+        # Lift the subtitle by the descent difference so both texts share a baseline.
+        lift = tkfont.nametofont(FONT_TITLE).metrics("descent") - tkfont.nametofont(FONT_BODY).metrics("descent")
+        tk.Label(title_box, text="VRChat Full-Body Tracking · InstantHMR", bg=BG, fg=MUTED, font=FONT_BODY).pack(
+            side="left", anchor="s", padx=(SP_MD, 0), pady=(0, max(0, lift))
         )
 
         right_hdr = tk.Frame(header, bg=BG)
         right_hdr.grid(row=0, column=1, sticky="e")
-        self.stats_label = tk.Label(right_hdr, text="", bg=BG, fg=MUTED, font=("Consolas", 9))
-        self.stats_label.pack(side="left", padx=(0, 14))
+        self.stats_label = tk.Label(right_hdr, text="", bg=BG, fg=MUTED, font=FONT_MONO)
+        self.stats_label.pack(side="left", padx=(0, SP_MD))
         self.state_badge = tk.Label(
             right_hdr, text="IDLE", bg=INPUT_BG, fg=MUTED,
-            font=("Segoe UI", 8, "bold"), padx=10, pady=4,
-            highlightthickness=1, highlightbackground=BORDER,
+            font=FONT_CAPTION_BOLD, padx=SP_MD, pady=SP_XS,
         )
         self.state_badge.pack(side="left")
 
         # Main body
         body = tk.Frame(self, bg=BG)
-        body.grid(row=1, column=0, sticky="nsew", padx=18, pady=(0, 10))
+        body.grid(row=1, column=0, sticky="nsew", padx=MARGIN, pady=(0, SP_MD))
 
-        sidebar_wrap = tk.Frame(body, bg=BG, width=332)
+        tab_titles = ("Tracking", "Calibrate", "Offsets", "Advanced", "Console")
+        tab_font = tkfont.nametofont(FONT_BODY_BOLD)
+        # Wide enough for every tab label in full, whatever font the platform resolved to.
+        sidebar_min = max(352, sum(tab_font.measure(t) + 2 * SP_SM + SP_SM for t in tab_titles))
+        sidebar_wrap = tk.Frame(body, bg=BG, width=sidebar_min)
         sidebar_wrap.pack(side="left", fill="y")
         sidebar_wrap.pack_propagate(False)
 
-        sash = tk.Frame(body, bg=BG, width=8, cursor="sb_h_double_arrow")
+        sash = tk.Frame(body, bg=BG, width=SP_SM, cursor="sb_h_double_arrow")
         sash.pack(side="left", fill="y")
         sash.pack_propagate(False)
 
@@ -148,7 +181,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         def _make_tab(title: str):
             outer = tk.Frame(nb, bg=BG)
             nb.add(outer, text=title)
-            cv = tk.Canvas(outer, bg=SURFACE, highlightthickness=1, highlightbackground=BORDER)
+            cv = tk.Canvas(outer, bg=SURFACE, highlightthickness=0)
             sb = ttk.Scrollbar(outer, orient="vertical", command=cv.yview)
             inner = tk.Frame(cv, bg=SURFACE)
             win = cv.create_window((0, 0), window=inner, anchor="nw")
@@ -174,7 +207,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         for cv in (c_track, c_cal, c_off, c_adv):
             cv.configure(scrollregion=cv.bbox("all"))
 
-        tab_console = tk.Frame(nb, bg=SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        tab_console = tk.Frame(nb, bg=SURFACE)
         nb.add(tab_console, text="Console")
         self._build_console_tab(tab_console)
         self.after(100, self._poll_console_logs)
@@ -185,7 +218,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
 
         def _sash_move(e):
             body_w = max(body.winfo_width(), 1)
-            new_w = max(250, min(int(e.x_root - body.winfo_rootx()), int(body_w * 0.50), 520))
+            new_w = max(sidebar_min, min(int(e.x_root - body.winfo_rootx()), int(body_w * 0.50), 520))
             sidebar_wrap.configure(width=new_w)
 
         def _sash_end(e):
@@ -196,31 +229,23 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         sash.bind("<ButtonRelease-1>", _sash_end)
 
         # Right viewports
-        preview_card = tk.Frame(right, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
+        preview_card = tk.Frame(right, bg=VIEWPORT_BG)
         preview_card.pack(side="top", fill="x")
         preview_card.pack_propagate(False)
-        tk.Label(
-            preview_card, text="CAMERA FEED", bg=SURFACE, fg=MUTED,
-            font=("Segoe UI", 8, "bold"), anchor="w",
-        ).pack(side="top", fill="x", padx=12, pady=(8, 4))
         self.preview_label = tk.Label(
             preview_card, bg=VIEWPORT_BG, text="Camera preview",
-            fg=MUTED, font=("Segoe UI", 11),
+            fg=MUTED, font=FONT_LARGE,
         )
-        self.preview_label.pack(side="top", fill="both", expand=True, padx=8, pady=(0, 8))
+        self.preview_label.pack(side="top", fill="both", expand=True)
 
-        sash_h = tk.Frame(right, bg=BG, height=8, cursor="sb_v_double_arrow")
+        sash_h = tk.Frame(right, bg=BG, height=SP_SM, cursor="sb_v_double_arrow")
         sash_h.pack(side="top", fill="x")
         sash_h.pack_propagate(False)
 
-        p3d_card = tk.Frame(right, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
+        p3d_card = tk.Frame(right, bg=VIEWPORT_BG)
         p3d_card.pack(side="top", fill="both", expand=True)
-        tk.Label(
-            p3d_card, text="3D SKELETON", bg=SURFACE, fg=MUTED,
-            font=("Segoe UI", 8, "bold"), anchor="w",
-        ).pack(side="top", fill="x", padx=12, pady=(8, 4))
         self.p3d_canvas = tk.Canvas(p3d_card, bg=VIEWPORT_BG, highlightthickness=0)
-        self.p3d_canvas.pack(side="top", fill="both", expand=True, padx=8, pady=(0, 8))
+        self.p3d_canvas.pack(side="top", fill="both", expand=True)
         self.p3d_canvas.bind("<Configure>", lambda e: self._on_3d_resize())
 
         def _sash_h_start(e):
@@ -260,53 +285,41 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
 
         # Action bar
         actions = tk.Frame(self, bg=BG)
-        actions.grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 8))
-        actions.columnconfigure(0, weight=1)
+        actions.grid(row=2, column=0, sticky="ew", padx=MARGIN, pady=(0, SP_MD))
         actions.columnconfigure(1, weight=1)
 
         self.start_btn = tk.Button(
-            actions, text="Start Tracking", command=self.start,
+            actions, text="Start Tracking", command=self._toggle_tracking, width=16,
             bg=GREEN, fg="#ffffff", activebackground=GREEN_HOVER, activeforeground="#ffffff",
-            font=("Segoe UI Semibold", 10), relief="flat", padx=18, pady=9, cursor="hand2",
+            disabledforeground=MUTED, font=FONT_LARGE_BOLD, relief="flat", pady=SP_SM, cursor="hand2", highlightthickness=0,
         )
-        self.start_btn.grid(row=0, column=0, sticky="ew", padx=(0, 6))
-        attach_tooltip(self.start_btn, "Start the camera capture, InstantHMR pose pipeline, and OSC output.")
-
-        self.stop_btn = tk.Button(
-            actions, text="Stop", command=self.stop,
-            bg=INPUT_BG, fg=MUTED, activebackground=RED_HOVER, activeforeground="#ffffff",
-            font=("Segoe UI Semibold", 10), relief="flat", padx=18, pady=9, cursor="hand2",
-            state="disabled",
-        )
-        self.stop_btn.grid(row=0, column=1, sticky="ew", padx=(6, 12))
-        attach_tooltip(self.stop_btn, "Stop tracking and release the camera.")
+        self.start_btn.grid(row=0, column=0, sticky="w")
+        attach_tooltip(self.start_btn, "Start or stop the camera capture, InstantHMR pose pipeline, and OSC output.")
 
         save_btn = tk.Button(
             actions, text="Save Settings", command=self._save_settings,
-            bg=INPUT_BG, fg=TEXT, activebackground=BORDER, activeforeground=TEXT,
-            font=("Segoe UI", 9), relief="flat", padx=14, pady=9, cursor="hand2",
-            highlightthickness=1, highlightbackground=BORDER,
+            bg=SURFACE, fg=TEXT, activebackground=INPUT_BG, activeforeground=TEXT,
+            font=FONT_BODY, relief="flat", padx=SP_LG, pady=SP_SM, cursor="hand2", highlightthickness=0,
         )
-        save_btn.grid(row=0, column=2, sticky="ns", padx=(0, 6))
+        save_btn.grid(row=0, column=2, sticky="ns", padx=(0, SP_SM))
         attach_tooltip(save_btn, "Save all current settings and calibration values to hmr_fbt_settings.json.")
 
         reset_btn = tk.Button(
             actions, text="Reset Defaults", command=self._reset_settings,
-            bg=INPUT_BG, fg=MUTED, activebackground=BORDER, activeforeground=TEXT,
-            font=("Segoe UI", 9), relief="flat", padx=14, pady=9, cursor="hand2",
-            highlightthickness=1, highlightbackground=BORDER,
+            bg=SURFACE, fg=MUTED, activebackground=INPUT_BG, activeforeground=TEXT,
+            font=FONT_BODY, relief="flat", padx=SP_LG, pady=SP_SM, cursor="hand2", highlightthickness=0,
         )
         reset_btn.grid(row=0, column=3, sticky="ns")
         attach_tooltip(reset_btn, "Restore all settings and calibration offsets to factory defaults.")
 
         # Status bar
         self.status = tk.StringVar(value="Ready")
-        status_bar = tk.Frame(self, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
+        status_bar = tk.Frame(self, bg=SURFACE)
         status_bar.grid(row=3, column=0, sticky="ew")
         tk.Label(
             status_bar, textvariable=self.status, bg=SURFACE, fg=MUTED,
-            font=("Segoe UI", 9), anchor="w",
-        ).pack(side="left", padx=18, pady=6)
+            font=FONT_BODY, anchor="w",
+        ).pack(side="left", padx=MARGIN, pady=SP_SM)
 
 
     # ---------------- Settings ----------------
@@ -604,8 +617,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         self._failed = False
         self._smoother = None
         self.stop_event.clear()
-        self.start_btn.config(state="disabled", bg=INPUT_BG, fg=MUTED)
-        self.stop_btn.config(state="normal", bg=RED, fg="#ffffff")
+        self._set_run_button("loading")
         self._stats_reset()
         self._set_state("loading")
 
@@ -642,6 +654,22 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
     def stop(self) -> None:
         self.stop_event.set()
 
+    def _toggle_tracking(self) -> None:
+        if self.process is not None or self._starting:
+            self.stop()
+        else:
+            self.start()
+
+    def _set_run_button(self, kind: str) -> None:
+        """Show the single start/stop button as idle, loading or running."""
+        text, bg, fg, state = {
+            "idle": ("Start Tracking", GREEN, "#ffffff", "normal"),
+            "loading": ("Cancel", INPUT_BG, TEXT, "normal"),
+            "running": ("Stop", RED, "#ffffff", "normal"),
+        }[kind]
+        hover = {"idle": GREEN_HOVER, "running": RED_HOVER}.get(kind, BORDER)
+        self.start_btn.config(text=text, bg=bg, fg=fg, state=state, activebackground=hover)
+
     def _set_state(self, kind: str) -> None:
         states = {
             "idle": ("IDLE", MUTED, INPUT_BG),
@@ -660,7 +688,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
     def _show_message(self, text: str, fg: str = MUTED) -> None:
         self._photo = None
         self._photo_size = None
-        self.preview_label.config(image="", text=text, fg=fg, font=("Segoe UI", 11))
+        self.preview_label.config(image="", text=text, fg=fg, font=FONT_LARGE)
 
     # ---------------- Capture Loop ----------------
     def _run(self, pipeline) -> None:
@@ -688,6 +716,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
                 return
 
             self.after(0, lambda: self._set_state("running"))
+            self.after(0, lambda: self._set_run_button("running"))
             self.after(0, lambda: self.status.set("Tracking active"))
 
             grabber = CameraGrabber(cap, drain=lambda: rt.vrc_cam_drain)
@@ -871,8 +900,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         self.process = None
         self._starting = False
         if self.stop_event.is_set():
-            self.start_btn.config(state="normal", bg=GREEN, fg="#ffffff")
-            self.stop_btn.config(state="disabled", bg=INPUT_BG, fg=MUTED)
+            self._set_run_button("idle")
             if not self._failed:
                 self._set_state("idle")
                 self.status.set("Stopped")

@@ -36,8 +36,7 @@ The rest of this page is reference. Skip it until you need a specific setting.
 | :--- | :--- |
 | State badge | `IDLE`, `LOADING`, `LIVE` or `ERROR`. |
 | Stats text | Frame rate, detector time, InstantHMR time and the number of people found. |
-| Start Tracking | Starts the camera, the pose pipeline and OSC output. |
-| Stop | Stops tracking and releases the camera. |
+| Start Tracking / Stop | One button. Green **Start Tracking** starts the camera, the pose pipeline and OSC output and shows **Cancel** while it starts (click it to abort). Red **Stop** then stops tracking and releases the camera. |
 | Save Settings | Writes all settings, calibration values and per-tracker offsets to `hmr_fbt_settings.json`. Settings load from that file on the next start. |
 | Reset Defaults | Restores every setting and offset to its default and deletes `hmr_fbt_settings.json`. |
 | Status bar | Current step or error message. |
@@ -52,7 +51,7 @@ Most controls take effect while tracking. Changing Pose model, Kinematic fit cro
 | :--- | :--- | :--- |
 | Pose model | nano, tiny, small, medium, medium-commercial | InstantHMR backbone size. Medium is the most accurate, nano and tiny run faster. Medium-commercial has the lowest accuracy. |
 | Kinematic fit crops | 0, 1, 2 | Refines the 3D pose with an analytical kinematic fit. 2 is the most accurate, 0 turns the fit off for speed. |
-| Inference backend | TensorRT, CUDA, DirectML, CPU | Hardware backend. Default is TensorRT with an NVIDIA GPU present and DirectML otherwise. TensorRT builds an engine cache on first use. CUDA needs an NVIDIA GPU supported by CUDA 12.8. DirectML covers AMD, Intel and integrated GPUs. |
+| Inference backend | TensorRT (NVIDIA), CUDA (NVIDIA), DirectML (any GPU), CPU (slow) | Hardware backend. Default is TensorRT with an NVIDIA GPU present and DirectML otherwise. TensorRT builds an engine cache on first use. CUDA needs an NVIDIA GPU supported by CUDA 12.8. DirectML covers AMD, Intel and integrated GPUs. |
 | GPU | Auto or a listed GPU | Chooses the GPU for inference. The list shows the GPUs Windows reports, with memory size. Auto uses device 0. |
 
 ### Detector

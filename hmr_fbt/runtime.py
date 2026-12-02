@@ -14,10 +14,10 @@ from . import MODELS_DIR, REPO_DIR, ROOT_DIR
 
 DEVICES = ["tensorrt", "cuda", "directml", "cpu"]
 RUNTIME_LABELS = {
-    "tensorrt": "TensorRT (NVIDIA GTX 10xx to RTX 50xx)",
-    "cuda": "CUDA (NVIDIA GTX 750/9xx to RTX 50xx, CUDA 12.8)",
-    "directml": "DirectML (AMD, Intel, Integrated GPUs)",
-    "cpu": "CPU (No GPU)",
+    "tensorrt": "TensorRT (NVIDIA)",
+    "cuda": "CUDA (NVIDIA)",
+    "directml": "DirectML (any GPU)",
+    "cpu": "CPU (slow)",
 }
 RUNTIME_BY_LABEL = {v: k for k, v in RUNTIME_LABELS.items()}
 AUTO_GPU_LABEL = "Auto (Default GPU)"

@@ -8,7 +8,7 @@ import numpy as np
 from PIL import Image, ImageTk
 from instanthmr.skeleton import SKELETON_EDGES
 
-from .ui import BORDER, MUTED, VIEWPORT_BG
+from .ui import BORDER, FONT_CAPTION, FONT_LARGE, MUTED, VIEWPORT_BG
 
 BODY_EDGES = [
     (69, 5), (69, 6), (5, 9), (6, 10), (9, 10), (5, 7), (7, 62),
@@ -141,7 +141,7 @@ class ViewportMixin:
         h = max(self.p3d_canvas.winfo_height(), 120)
         self.p3d_canvas.create_text(
             w // 2, h // 2, text="3D skeleton preview",
-            fill=MUTED, font=("Segoe UI", 11),
+            fill=MUTED, font=FONT_LARGE,
         )
 
     def _show_3d(self, result) -> None:
@@ -156,7 +156,7 @@ class ViewportMixin:
         c.create_rectangle(0, 0, w, h, fill=VIEWPORT_BG, outline="")
 
         if not result.persons:
-            c.create_text(w // 2, h // 2, text="No person detected", fill=MUTED, font=("Segoe UI", 11))
+            c.create_text(w // 2, h // 2, text="No person detected", fill=MUTED, font=FONT_LARGE)
             return
 
         for person_idx, p in enumerate(result.persons[:2]):
@@ -205,7 +205,7 @@ class ViewportMixin:
 
         c.create_text(
             x0 + 10, 8, text=f"Person {idx + 1} ({p.confidence:.2f})",
-            fill=MUTED, font=("Segoe UI", 8), anchor="nw",
+            fill=MUTED, font=FONT_CAPTION, anchor="nw",
         )
 
 
