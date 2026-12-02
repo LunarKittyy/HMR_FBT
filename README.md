@@ -57,8 +57,8 @@ Roadmap
 
 ## Requirements
 
-- Windows 10/11 and a webcam
-- A GPU: NVIDIA for TensorRT/CUDA, any DirectX 12 GPU for DirectML (CPU works but is slow)
+- Windows 10/11 or Linux ([Linux setup](docs/setup.md#linux)) and a webcam
+- A GPU: NVIDIA for TensorRT/CUDA, any DirectX 12 GPU for DirectML, AMD on Linux for MIGraphX (CPU works but is slow)
 - VRChat with OSC enabled (Action Menu > Options > OSC > Enabled)
 
 ## Quick Start

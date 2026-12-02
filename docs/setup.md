@@ -22,7 +22,7 @@ All paths are relative to the folder that contains `HMR_FBT.exe`.
 | `.venv/` | Python 3.12 environment. `.venv\.hmr_fbt_ready` marks a finished setup. |
 | `.tools/` | `uv.exe`, only if uv was not found on `PATH`. |
 | `.dml_ort/` | `onnxruntime-directml` package, loaded when the DirectML backend is chosen. |
-| `models/` | Downloaded weights and caches: `rfdetr/`, `hf_cache/`, `torch/`, and `trt_cache/` for TensorRT engines. |
+| `models/` | Downloaded weights and caches: `rfdetr/` (detector weights, their ONNX exports and `gpu_probe.json`), `hf_cache/`, `torch/`, `trt_cache/` for TensorRT engines and `migraphx_cache/` for MIGraphX. |
 | `hmr_fbt_settings.json` | Saved settings, written by **Save Settings**. |
 
 TensorRT engines are built per pose model in `models/trt_cache/`. Switching Pose model or Kinematic fit crops to a combination not seen before triggers a new build.
@@ -56,11 +56,24 @@ uv pip install --python .venv\Scripts\python.exe --target .dml_ort --no-deps onn
 
 Skip the last install line if you do not use DirectML. Run `pythonw` in place of `python` to run without a console window. Output then appears only in the app's Console tab.
 
-## Other platforms
+## Linux
 
-The launcher and the first-time setup are Windows only. The Python app is written with some guards for other systems, but the repository does not test or document a Linux or macOS setup.
+`run.sh` sets up `.venv` on the first run and starts the app on every run. It needs [uv](https://docs.astral.sh/uv/) and your distribution's Python with Tk (`python3-tkinter` or `python3-tk`). The venv uses the system Python because the Python builds that uv downloads have a Tk without proper fonts.
 
-- `requirements.txt` selects `onnxruntime-gpu` and `tensorrt-cu12` on every system except macOS, where it selects plain `onnxruntime` and no TensorRT.
-- GPU listing, process priority and camera backend selection are Windows specific. Elsewhere the GPU list is empty (only Auto), the priority option does nothing, and the default camera backend is used.
-- The default Inference backend is TensorRT on any system that is not Windows. Choose a backend that is installed on your system.
-- The DirectML runtime installer in the app is written for Windows and uses `uv.exe` from `.tools`, or `uv` from `PATH`.
+```bash
+./run.sh
+```
+
+Setup picks the packages from the GPU vendor in `/sys/class/drm`. Set `HMR_GPU=nvidia`, `amd` or `cpu` to choose yourself. Delete `.venv/` to run setup again.
+
+| GPU | PyTorch | ONNX Runtime | Default backend |
+| :--- | :--- | :--- | :--- |
+| NVIDIA | CUDA 12.8 wheels | `onnxruntime-gpu` and TensorRT | TensorRT |
+| AMD | CPU wheels, used only to export the detector | `onnxruntime-migraphx` | MIGraphX |
+| None | CPU wheels | `onnxruntime` | CPU |
+
+MIGraphX also needs the system MIGraphX library from ROCm 7.1. On Nobara it is the `migraphx` package; other distributions get it from AMD's ROCm repository. The first start with each model compiles it for the GPU, which takes about a minute per model. The compiled programs are cached in `models/migraphx_cache/`, and later starts take a few seconds.
+
+On Linux the GPU list shows only Auto and the process priority option has no effect. Cameras open through V4L2. Virtual cameras (v4l2loopback, used by OBS and phone camera apps) usually have an index of 10 or higher.
+
+macOS is not tested. `requirements.txt` installs plain `onnxruntime` there.

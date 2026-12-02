@@ -22,6 +22,9 @@ Messages appear in the status bar and in the camera feed area. See the Console t
 | Error "Please save settings and restart HMR_FBT to switch from CUDA/TensorRT to DirectML." (or the reverse) | The two backends use different ONNX Runtime packages and only one can be loaded per session. | Click **Save Settings**, close the app and start it again. |
 | "Installing DirectML runtime (one-time download)..." then "Failed to install onnxruntime-directml: ..." | The DirectML package in `.dml_ort\` was missing and the automatic install failed, for example without network access. | Fix the network and start tracking again, or reinstall as in [setup](setup.md). |
 | "Model reload failed: ..." | Changing a model setting while tracking failed to build the new pipeline. | Read the message, set a working value and wait for "Tracking active". |
+| Loading takes a minute or more with MIGraphX | MIGraphX compiles each model for the GPU on its first use. | Wait for the first start to finish. Later starts load the compiled programs from `models/migraphx_cache/`. |
+| Error "MIGraphX needs onnxruntime-migraphx and the system MIGraphX package" | The MIGraphX backend is selected but `onnxruntime-migraphx` or the system MIGraphX library is missing. | Install them as in [setup](setup.md#linux), or choose CPU. |
+| Console shows "The small detector does not run correctly on this GPU with DirectML; running it on the CPU." | A test run of that detector in a separate process failed on this GPU, and the app uses the CPU for it. The result is stored in `models/rfdetr/gpu_probe.json`. | Choose another RF-DETR variant. To test again after a driver update, delete `gpu_probe.json`. |
 | Slow frame rate | Heavy model, backend or GPU. | Use the Latency overlay to see detector and InstantHMR time. Try a smaller Pose model, Kinematic fit crops 0 or 1, a faster backend, or enable **Skip preview frames for lower latency**. |
 
 ## Camera
