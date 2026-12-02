@@ -8,7 +8,7 @@ From camera frame to OSC packet:
 
 1. A camera thread reads frames from OpenCV (`DSHOW`, then `MSMF`, then the default backend on Windows) and holds only the newest one. With **Drain stale USB camera frames** on, it discards up to three queued frames per read.
 2. The capture loop takes the newest unseen frame, mirrors it if **Mirror camera feed** is on, and converts BGR to RGB.
-3. `PosePipeline` (InstantHMR) runs the RF-DETR person detector, then the pose model, and returns for each person 3D joints in camera space, mesh vertices, 2D joints, a box and a confidence. The detector runs on its own thread. Pose parameters pass through the selected pose filter.
+3. `PosePipeline` (InstantHMR) runs the RF-DETR person detector, then the pose model, and returns for each person 3D joints in camera space, mesh vertices, 2D joints, a box and a confidence. The detector runs in a separate thread. Pose parameters pass through the selected pose filter.
 4. The app smooths each person's camera translation (`cam_trans`) with a `TemporalSmoother` of the same filter kind.
 5. If a calibration is running, the raw joints are collected or checked for a T-pose.
 6. `extract_trackers` turns the first person's joints into tracker positions and orientation vectors in Unity coordinates. It applies camera pitch, roll and yaw, body scale, global offsets, Straight-leg assist and Leg scale, and uses mesh vertices for chest and hips orientation.
@@ -58,5 +58,5 @@ Order inside `send`: prediction, then per-tracker offsets, then the deadzone, th
 
 ## Changing things
 
-- Settings: every setting variable is listed in `_SETTING_VARS` in the original code and stored in `hmr_fbt_settings.json` under `vars`, with per-tracker offsets under `offsets`. A new setting needs adding to that list to be saved.
+- Settings: every setting variable is listed in `App._SETTING_VARS` (`hmr_fbt/app.py`) and stored in `hmr_fbt_settings.json` under `vars`, with per-tracker offsets under `offsets`. A new setting needs adding to that list to be saved.
 - Trackers: add the new tracker keys to `extract_trackers`, `VRChatOSCStreamer.send` and the Offsets tab node list.

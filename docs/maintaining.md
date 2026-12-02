@@ -23,9 +23,9 @@ git push origin v0.3.0
 
 A few minutes later the release shows up under **Releases** with `HMR_FBT.zip` attached and notes listing the commits since the last tag.
 
-## Why the zip and not just the exe
+## Why the zip and not the exe alone
 
-The exe only sets up Python and starts the app. It needs `hmr_fbt/`, `InstantHMR/` and `requirements.txt` next to it, so releases ship the whole folder.
+The exe only sets up Python and starts the app. It needs `hmr_fbt/`, `InstantHMR/` and `requirements.txt` next to it. Releases ship the whole folder for that reason.
 
 ## Where to change things
 
