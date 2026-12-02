@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .detector import PersonDetector
+from .detector import PersonDetector, make_detector
 from .inference import DETECTOR_TO_GT_BOX, HMRPrediction, InstantHMR
 from .models import DEFAULT_FIT, DEFAULT_MODEL, resolve_model
 from .smoothing import PoseFilter, _iou
@@ -87,8 +87,7 @@ class PosePipeline:
             self.detector.confidence = det_confidence
             self.detector.max_persons = max_persons
         else:
-            self.detector = PersonDetector(detector, det_confidence, max_persons,
-                                           device_id if device in ("cuda", "tensorrt") else 0)
+            self.detector = make_detector(detector, det_confidence, max_persons, device=device, device_id=device_id)
             self.detector(np.zeros((288, 288, 3), np.uint8))
 
         self.detector_stride = max(0, detector_stride)

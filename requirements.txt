@@ -4,6 +4,7 @@ huggingface_hub
 pillow
 python-osc
 rfdetr>=1.6
+onnx
 onnxruntime-gpu[cuda,cudnn]==1.26.* ; platform_system != "Darwin"
 onnxruntime==1.26.* ; platform_system == "Darwin"
 tensorrt-cu12==10.15.* ; platform_system != "Darwin"

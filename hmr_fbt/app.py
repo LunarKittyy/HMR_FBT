@@ -588,7 +588,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         self.after(0, lambda: self._show_message(msg))
     def build_pipeline(self):
         from instanthmr import PosePipeline
-        from instanthmr.detector import PersonDetector
+        from instanthmr.detector import make_detector
         from instanthmr.inference import InstantHMR
         from instanthmr.models import resolve_model
 
@@ -616,10 +616,10 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
             self._cached_hmr.warmup(max_persons)
             self._cached_hmr_key = hmr_key
 
-        det_gpu = device_id if device in ("tensorrt", "cuda") else 0      # DirectML ids are not CUDA ids
-        det_key = (self.detector.get(), det_gpu)
+        det_key = (self.detector.get(), device, device_id)
         if self._cached_detector is None or self._cached_det_key != det_key:
-            self._cached_detector = PersonDetector(self.detector.get(), float(self.det_conf.get()), max_persons, det_gpu)
+            self._cached_detector = make_detector(self.detector.get(), float(self.det_conf.get()), max_persons,
+                                                  device=device, device_id=device_id)
             self._cached_detector(np.zeros((288, 288, 3), np.uint8))
             self._cached_det_key = det_key
 
