@@ -1,0 +1,496 @@
+"""Tab builder mixin for the sidebar notebook and console."""
+from __future__ import annotations
+
+import queue
+import sys
+import tkinter as tk
+from tkinter import ttk
+
+from . import CONSOLE_QUEUE
+from .runtime import AUTO_GPU_LABEL, DEVICES, RUNTIME_BY_LABEL, RUNTIME_LABELS, enumerate_gpus
+from .ui import ACCENT, BG, BORDER, INPUT_BG, MUTED, RED, SURFACE, TEXT, VIEWPORT_BG, TabForm, attach_tooltip
+
+MODELS = ["nano", "tiny", "small", "medium", "medium-commercial"]
+DETECTORS = ["nano", "small", "medium", "base", "large"]
+POSE_FILTERS = ["none", "adaptive-kalman", "one-euro", "alpha-beta"]
+TRACKER_KEYS = (
+    "head", "chest", "hips",
+    "left_elbow", "right_elbow",
+    "left_knee", "right_knee",
+    "left_foot", "right_foot",
+)
+
+
+class TabsMixin:
+    def _build_console_tab(self, parent: tk.Frame) -> None:
+        toolbar = tk.Frame(parent, bg=SURFACE)
+        toolbar.pack(fill="x", padx=8, pady=(8, 4))
+
+        self._console_autoscroll = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            toolbar, text="Auto-scroll", variable=self._console_autoscroll
+        ).pack(side="left")
+
+        def _clear():
+            self._console_text.configure(state="normal")
+            self._console_text.delete("1.0", "end")
+            self._console_text.configure(state="disabled")
+
+        ttk.Button(toolbar, text="Clear", command=_clear).pack(side="right")
+
+        text_wrap = tk.Frame(parent, bg=BG)
+        text_wrap.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+
+        sb = ttk.Scrollbar(text_wrap, orient="vertical")
+        self._console_text = tk.Text(
+            text_wrap,
+            bg=BG,
+            fg=TEXT,
+            insertbackground=TEXT,
+            relief="flat",
+            font=("Consolas", 9),
+            wrap="word",
+            state="disabled",
+            yscrollcommand=sb.set,
+        )
+        sb.configure(command=self._console_text.yview)
+        self._console_text.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+
+    def _poll_console_logs(self) -> None:
+        chunks = []
+        while True:
+            try:
+                chunks.append(CONSOLE_QUEUE.get_nowait())
+            except queue.Empty:
+                break
+        if chunks:
+            self._console_text.configure(state="normal")
+            self._console_text.insert("end", "".join(chunks))
+            line_count = int(self._console_text.index("end-1c").split(".")[0])
+            if line_count > 5000:
+                self._console_text.delete("1.0", f"{line_count - 5000}.0")
+            self._console_text.configure(state="disabled")
+            if self._console_autoscroll.get():
+                self._console_text.see("end")
+        self.after(100, self._poll_console_logs)
+
+    def _build_tracking_tab(self, parent: tk.Frame) -> None:
+        f = TabForm(parent)
+
+        f.section("Model")
+        self.model = tk.StringVar(value="medium")
+        f.combo(
+            "Pose model", self.model, MODELS,
+            tip="InstantHMR backbone size. 'medium' is the most accurate; smaller ones (nano/tiny) run faster. Note: 'medium-commercial' is the worst in accuracy.",
+        )
+        self.fit = tk.IntVar(value=2)
+        f.combo(
+            "Kinematic fit crops", self.fit, [0, 1, 2],
+            tip="Refines the 3D pose with an analytical kinematic fit. 2 crops gives the best accuracy; 0 disables the fit for maximum speed.",
+        )
+        self._gpus = enumerate_gpus()
+        has_nvidia = any(g["vendor_id"] == 0x10DE for g in self._gpus)
+        default_device = "tensorrt" if (has_nvidia or not sys.platform.startswith("win")) else "directml"
+        self.device = tk.StringVar(value=default_device)
+        self.device_label = tk.StringVar(value=RUNTIME_LABELS[default_device])
+        self._syncing_device = False
+
+        def _on_device_var(*_):
+            if self._syncing_device:
+                return
+            self._syncing_device = True
+            try:
+                val = self.device.get()
+                if val in RUNTIME_LABELS:
+                    self.device_label.set(RUNTIME_LABELS[val])
+            finally:
+                self._syncing_device = False
+
+        def _on_device_label(*_):
+            if self._syncing_device:
+                return
+            self._syncing_device = True
+            try:
+                lbl = self.device_label.get()
+                if lbl in RUNTIME_BY_LABEL:
+                    self.device.set(RUNTIME_BY_LABEL[lbl])
+            finally:
+                self._syncing_device = False
+
+        self.device.trace_add("write", _on_device_var)
+        self.device_label.trace_add("write", _on_device_label)
+
+        f.combo(
+            "Inference backend", self.device_label, [RUNTIME_LABELS[d] for d in DEVICES],
+            tip=(
+                "Hardware backend for InstantHMR. TensorRT is fastest on NVIDIA GTX 10xx–RTX 50xx (builds a cache on first run); "
+                "CUDA supports NVIDIA GPUs compatible with CUDA 12.8; DirectML supports AMD, Intel, and integrated GPUs on Windows; "
+                "CPU runs without a GPU."
+            ),
+        )
+        gpu_choices = [AUTO_GPU_LABEL, *(g["label"] for g in self._gpus)]
+        self.gpu = tk.StringVar(value=AUTO_GPU_LABEL)
+        f.combo(
+            "GPU", self.gpu, gpu_choices,
+            tip="Select which GPU to run inference on (useful for systems with multiple GPUs or integrated + discrete graphics).",
+        )
+
+        f.section("Detector")
+        self.detector = tk.StringVar(value="nano")
+        f.combo(
+            "RF-DETR variant", self.detector, DETECTORS,
+            tip="Person detector model size. Nano is fastest and usually sufficient for single-person webcam tracking.",
+        )
+        self.max_persons = tk.IntVar(value=1)
+        f.spinbox(
+            "Max persons", self.max_persons, 1, 8, 1,
+            tip="Maximum number of people tracked per frame. Keep at 1 for solo VRChat FBT.",
+        )
+        self.det_stride = tk.IntVar(value=0)
+        f.spinbox(
+            "Detector stride (0 = lock-on)", self.det_stride, 0, 60, 1,
+            tip="How often (in frames) to re-run the person detector. 0 locks onto the detected person using keypoints until lost.",
+        )
+        self.det_conf = tk.DoubleVar(value=0.5)
+        f.spinbox(
+            "Confidence threshold", self.det_conf, 0.1, 0.95, 0.05,
+            tip="Minimum confidence required to accept a person detection. Lower this if tracking drops in dim lighting.",
+        )
+
+        f.section("Camera & Filtering")
+        self.camera = tk.IntVar(value=0)
+        f.spinbox(
+            "Camera index", self.camera, 0, 9, 1,
+            tip="Webcam device index (0 is usually your primary webcam). Changes take effect immediately.",
+        )
+        self.focal = tk.StringVar(value="")
+        f.entry(
+            "Focal length (px, optional)", self.focal,
+            tip="Camera focal length in pixels for more accurate depth estimation. Leave blank to auto-estimate from frame size.",
+        )
+        self.pose_filter = tk.StringVar(value="adaptive-kalman")
+        f.combo(
+            "Pose filter", self.pose_filter, POSE_FILTERS,
+            tip="Temporal smoothing filter applied to joint angles and translation. Adaptive-Kalman cuts resting jitter by ~68% with ~0 ms lag on fast movement; One-Euro cuts ~57% and adapts to speed; Alpha-Beta cuts ~27%.",
+        )
+        self.pose_filter_strength = tk.DoubleVar(value=0.1)
+        f.slider(
+            "Filter strength", self.pose_filter_strength, 0.0, 1.0, 0.05,
+            tip="Smoothing intensity. Higher values reduce jitter more (0 disables filtering); 0.10 is the tuned default.",
+        )
+        self.vrc_deadzone_px = tk.DoubleVar(value=1.5)
+        f.slider(
+            "Pixel deadzone", self.vrc_deadzone_px, 0.0, 8.0, 0.5, unit="px", fmt="{:.1f}",
+            tip="Ignores tiny tracker movements smaller than this pixel radius (scaled by depth and focal length) to keep limbs still while idle.",
+        )
+
+        f.section("Preview Overlays")
+        self.mirror = tk.BooleanVar(value=True)
+        f.check(
+            "Mirror camera feed", self.mirror,
+            tip="Flips the camera image horizontally like a mirror before inference.",
+        )
+        self.ovl_skeleton = tk.BooleanVar(value=True)
+        f.check(
+            "2D skeleton overlay (Blue)", self.ovl_skeleton,
+            tip="Draws the raw unfiltered 2D keypoints from HMR on the camera preview in blue.",
+        )
+        self.ovl_filtered_skeleton = tk.BooleanVar(value=True)
+        f.check(
+            "Filtered skeleton overlay (Orange)", self.ovl_filtered_skeleton,
+            tip="Projects the temporally filtered 3D skeleton (sent to VRChat OSC) onto the camera preview in orange.",
+        )
+        self.ovl_3d_skeleton = tk.BooleanVar(value=True)
+        self.ovl_3d_skeleton.trace_add("write", lambda *_: self._update_3d_panel_visibility())
+        f.check(
+            "3D skeleton preview", self.ovl_3d_skeleton,
+            tip="Shows the 3D skeleton viewport below the camera feed. Uncheck to hide it and expand the camera feed.",
+        )
+        self.ovl_boxes = tk.BooleanVar(value=True)
+        f.check(
+            "Detection bounding boxes", self.ovl_boxes,
+            tip="Draws person bounding boxes and confidence scores on the camera preview.",
+        )
+        self.ovl_timings = tk.BooleanVar(value=True)
+        f.check(
+            "Latency overlay", self.ovl_timings,
+            tip="Displays detector, InstantHMR, and total frame timings in the top-left corner of the camera feed.",
+        )
+
+    def _build_calibrate_tab(self, parent: tk.Frame) -> None:
+        f = TabForm(parent)
+
+        f.section("VRChat OSC")
+        self.vrc_osc_enabled = tk.BooleanVar(value=True)
+        f.check(
+            "Stream OSC to 127.0.0.1:9000", self.vrc_osc_enabled,
+            tip="Sends tracker positions and rotations to VRChat via UDP OSC on port 9000.",
+        )
+
+        f.section("Calibration")
+        self.vrc_real_height = tk.StringVar(value="")
+        f.entry(
+            "Real height (m, optional)", self.vrc_real_height,
+            tip="Your real-world standing height in meters (e.g. 1.75). Used during calibration to automatically compute body scale.",
+        )
+        f.button(
+            "Calibrate Tilt, Scale & Depth (Stand Straight)",
+            lambda: self._start_calibration("stand"), fg="#ffffff", bg=ACCENT,
+            tip="Stand straight facing the camera for 15 frames to automatically level camera pitch/roll, depth offset, and body scale.",
+        )
+        f.button(
+            "Calibrate Leg Scale (Touch Toes)",
+            lambda: self._start_calibration("toes"),
+            tip="Bend down and touch your hands to your feet for 15 frames to match your leg length to your avatar.",
+        )
+        f.button(
+            "Use Kinect v2 1080p Focal (1081.4 px)",
+            lambda: self.focal.set("1081.37"),
+            tip="Sets the focal length field to the known Kinect v2 1080p color camera value (1081.37 px).",
+        )
+
+        f.section("Alignment")
+        self.vrc_pitch = tk.DoubleVar(value=0.0)
+        f.slider(
+            "Camera pitch", self.vrc_pitch, -45.0, 45.0, 0.5, unit="deg", fmt="{:.1f}",
+            tip="Compensates for upward or downward tilt of your webcam.",
+        )
+        self.vrc_roll = tk.DoubleVar(value=0.0)
+        f.slider(
+            "Camera roll", self.vrc_roll, -45.0, 45.0, 0.5, unit="deg", fmt="{:.1f}",
+            tip="Compensates for sideways tilt of your webcam.",
+        )
+        self.vrc_yaw = tk.DoubleVar(value=0.0)
+        f.slider(
+            "Camera yaw", self.vrc_yaw, -180.0, 180.0, 1.0, unit="deg", fmt="{:.0f}",
+            tip="Rotates your tracking playspace horizontally to match your VR playspace facing direction.",
+        )
+        self.vrc_scale = tk.DoubleVar(value=1.0)
+        f.slider(
+            "Body scale", self.vrc_scale, 0.5, 1.5, 0.02,
+            tip="Global multiplier for all tracker positions relative to the origin.",
+        )
+        self.vrc_leg_scale = tk.DoubleVar(value=1.0)
+        f.slider(
+            "Leg scale", self.vrc_leg_scale, 0.7, 1.4, 0.02,
+            tip="Scales knee and foot distances from the hips to match avatar leg proportions.",
+        )
+        self.vrc_knee_straighten = tk.DoubleVar(value=0.0)
+        f.slider(
+            "Straight-leg assist", self.vrc_knee_straighten, 0.0, 1.0, 0.05,
+            tip="Pulls knee trackers toward the hip-ankle line when legs are nearly straight to prevent false knee bending.",
+        )
+        self.vrc_off_x = tk.DoubleVar(value=0.0)
+        f.slider(
+            "Global offset X (right)", self.vrc_off_x, -2.0, 2.0, 0.02, unit="m",
+            tip="Shifts all trackers left or right in VRChat space (meters).",
+        )
+        self.vrc_off_y = tk.DoubleVar(value=0.0)
+        f.slider(
+            "Global offset Y (up)", self.vrc_off_y, -2.0, 2.0, 0.02, unit="m",
+            tip="Shifts all trackers up or down in VRChat space (meters).",
+        )
+        self.vrc_off_z = tk.DoubleVar(value=0.0)
+        f.slider(
+            "Global offset Z (fwd)", self.vrc_off_z, -2.0, 2.0, 0.02, unit="m",
+            tip="Shifts all trackers forward or backward in VRChat space (meters).",
+        )
+
+        f.section("Active Trackers")
+        self.vrc_head = tk.BooleanVar(value=True)
+        f.check(
+            "Head position", self.vrc_head,
+            tip="Sends head position over OSC so VRChat can align camera-space tracking with your headset.",
+        )
+        self.vrc_head_rot = tk.BooleanVar(value=False)
+        f.check(
+            "Head yaw alignment", self.vrc_head_rot,
+            tip="Sends chest-derived head yaw to VRChat for automatic playspace orientation alignment.",
+        )
+        self.vrc_chest = tk.BooleanVar(value=True)
+        f.check("Chest", self.vrc_chest, tip="Enables OSC tracker 6 for upper torso / chest.")
+        self.vrc_hips = tk.BooleanVar(value=True)
+        f.check("Hips", self.vrc_hips, tip="Enables OSC tracker 1 for pelvis / hips.")
+        self.vrc_knees = tk.BooleanVar(value=True)
+        f.check("Left / Right knee", self.vrc_knees, tip="Enables OSC trackers 4 and 5 for left and right knees.")
+        self.vrc_feet = tk.BooleanVar(value=True)
+        f.check("Left / Right foot", self.vrc_feet, tip="Enables OSC trackers 2 and 3 for left and right feet.")
+        self.vrc_foot_rot = tk.BooleanVar(value=True)
+        f.check("Foot rotation", self.vrc_foot_rot, tip="Sends 3-DOF ankle/foot orientation in addition to foot position.")
+        self.vrc_elbows = tk.BooleanVar(value=False)
+        f.check("Left / Right elbow", self.vrc_elbows, tip="Enables OSC trackers 7 and 8 for left and right elbows.")
+
+    def _build_offsets_tab(self, parent: tk.Frame) -> None:
+        f = TabForm(parent)
+        f.section("Select Tracker")
+
+        self._vrc_offsets = {k: [0.0] * 6 for k in TRACKER_KEYS}
+        self._selected_tracker = tk.StringVar(value="chest")
+        self._off_vars = [tk.DoubleVar(value=0.0) for _ in range(6)]
+        self._off_syncing = False
+
+        skel_cv = tk.Canvas(
+            parent, bg=VIEWPORT_BG, height=224,
+            highlightthickness=1, highlightbackground=BORDER,
+        )
+        skel_cv.grid(row=f.row, column=0, sticky="ew", padx=14, pady=(2, 8))
+        f.row += 1
+        attach_tooltip(skel_cv, "Click any tracker node to fine-tune its individual position and rotation offset.")
+
+        nodes = {
+            "head": (150, 24, "Head"),
+            "chest": (150, 68, "Chest"),
+            "hips": (150, 114, "Hips"),
+            "left_elbow": (90, 74, "L Elbow"),
+            "right_elbow": (210, 74, "R Elbow"),
+            "left_knee": (118, 160, "L Knee"),
+            "right_knee": (182, 160, "R Knee"),
+            "left_foot": (114, 204, "L Foot"),
+            "right_foot": (186, 204, "R Foot"),
+        }
+        edges = [
+            ("head", "chest"), ("chest", "hips"),
+            ("chest", "left_elbow"), ("chest", "right_elbow"),
+            ("hips", "left_knee"), ("hips", "right_knee"),
+            ("left_knee", "left_foot"), ("right_knee", "right_foot"),
+        ]
+
+        def _draw_skel():
+            skel_cv.delete("all")
+            sel = self._selected_tracker.get()
+            for a, b in edges:
+                ax, ay, _ = nodes[a]
+                bx, by, _ = nodes[b]
+                skel_cv.create_line(ax, ay, bx, by, fill=BORDER, width=2)
+            for key, (x, y, label) in nodes.items():
+                is_sel = key == sel
+                r = 10 if is_sel else 8
+                skel_cv.create_oval(
+                    x - r, y - r, x + r, y + r,
+                    fill=ACCENT if is_sel else INPUT_BG,
+                    outline="#ffffff" if is_sel else MUTED,
+                    width=2 if is_sel else 1,
+                )
+                skel_cv.create_text(
+                    x, y + 16, text=label,
+                    fill=TEXT if is_sel else MUTED,
+                    font=("Segoe UI", 7, "bold" if is_sel else "normal"),
+                )
+
+        def _select_node(key: str):
+            self._selected_tracker.set(key)
+            self._off_syncing = True
+            for var, val in zip(self._off_vars, self._vrc_offsets[key]):
+                var.set(val)
+            self._off_syncing = False
+            _draw_skel()
+
+        def _on_skel_click(e):
+            best_k, best_d = None, 1e9
+            for key, (x, y, _) in nodes.items():
+                d = (e.x - x) ** 2 + (e.y - y) ** 2
+                if d < best_d:
+                    best_k, best_d = key, d
+            if best_k is not None and best_d <= 28 ** 2:
+                _select_node(best_k)
+
+        skel_cv.bind("<Button-1>", _on_skel_click)
+        self._select_node_fn = _select_node
+        _draw_skel()
+
+        def _on_off_change(*_):
+            if self._off_syncing:
+                return
+            try:
+                self._vrc_offsets[self._selected_tracker.get()] = [float(v.get()) for v in self._off_vars]
+            except Exception:
+                pass
+
+        for v in self._off_vars:
+            v.trace_add("write", _on_off_change)
+
+        f.section("Selected Tracker Offset")
+        tk.Label(
+            parent, textvariable=self._selected_tracker, bg=SURFACE, fg=ACCENT,
+            font=("Segoe UI", 9, "bold"), anchor="w",
+        ).grid(row=f.row, column=0, sticky="w", padx=14, pady=(0, 4))
+        f.row += 1
+
+        specs = [
+            ("Offset X (right)", -0.5, 0.5, 0.01, "m", "{:.2f}", "Fine position offset along the X axis (left/right) for the selected tracker."),
+            ("Offset Y (up)", -0.5, 0.5, 0.01, "m", "{:.2f}", "Fine position offset along the Y axis (up/down) for the selected tracker."),
+            ("Offset Z (fwd)", -0.5, 0.5, 0.01, "m", "{:.2f}", "Fine position offset along the Z axis (forward/back) for the selected tracker."),
+            ("Pitch", -45.0, 45.0, 1.0, "deg", "{:.0f}", "Fine pitch rotation offset (degrees) for the selected tracker."),
+            ("Yaw", -180.0, 180.0, 1.0, "deg", "{:.0f}", "Fine yaw rotation offset (degrees) for the selected tracker."),
+            ("Roll", -45.0, 45.0, 1.0, "deg", "{:.0f}", "Fine roll rotation offset (degrees) for the selected tracker."),
+        ]
+        for idx, (lbl, lo, hi, res, unit, fmt, tip) in enumerate(specs):
+            f.slider(lbl, self._off_vars[idx], lo, hi, res, unit=unit, fmt=fmt, tip=tip)
+
+        btn_row = tk.Frame(parent, bg=SURFACE)
+        btn_row.grid(row=f.row, column=0, sticky="ew", padx=14, pady=(6, 14))
+        btn_row.columnconfigure(0, weight=1)
+        btn_row.columnconfigure(1, weight=1)
+
+        def _reset_sel():
+            key = self._selected_tracker.get()
+            self._vrc_offsets[key] = [0.0] * 6
+            _select_node(key)
+
+        def _reset_all():
+            for k in self._vrc_offsets:
+                self._vrc_offsets[k] = [0.0] * 6
+            _select_node(self._selected_tracker.get())
+
+        rst_sel = tk.Button(
+            btn_row, text="Reset Selected", command=_reset_sel, bg=INPUT_BG, fg=TEXT,
+            relief="flat", font=("Segoe UI", 8), cursor="hand2", pady=5,
+            highlightthickness=1, highlightbackground=BORDER,
+        )
+        rst_sel.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        attach_tooltip(rst_sel, "Zero out position and rotation offsets for the currently selected tracker.")
+
+        rst_all = tk.Button(
+            btn_row, text="Reset All", command=_reset_all, bg=INPUT_BG, fg=RED,
+            relief="flat", font=("Segoe UI", 8), cursor="hand2", pady=5,
+            highlightthickness=1, highlightbackground=BORDER,
+        )
+        rst_all.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+        attach_tooltip(rst_all, "Zero out per-tracker offsets for all trackers.")
+
+    def _build_advanced_tab(self, parent: tk.Frame) -> None:
+        f = TabForm(parent)
+
+        f.section("Latency & Scheduling")
+        self.vrc_low_latency = tk.BooleanVar(value=False)
+        f.check(
+            "Skip preview frames for lower latency", self.vrc_low_latency,
+            tip="Renders the GUI preview every 4th frame while still sending OSC every frame, reducing UI overhead.",
+        )
+        self.vrc_cam_drain = tk.BooleanVar(value=True)
+        f.check(
+            "Drain stale USB camera frames", self.vrc_cam_drain,
+            tip="Flushes buffered camera frames before reading so inference always uses the newest frame.",
+        )
+        self.vrc_high_prio = tk.BooleanVar(value=True)
+        f.check(
+            "Prioritize GPU & CPU over VRChat", self.vrc_high_prio,
+            tip="Sets high Windows CPU and D3D GPU scheduling priority so VRChat does not starve pose inference.",
+        )
+
+        self.vrc_target_fps = tk.IntVar(value=45)
+        f.slider(
+            "Target FPS (0 = uncapped)", self.vrc_target_fps, 0, 60, 5, unit="fps", fmt="{:d}",
+            tip="Caps the tracking loop rate to keep GPU usage steady and leave headroom for VRChat. 0 runs uncapped.",
+        )
+        self.vrc_lead_ms = tk.DoubleVar(value=0.0)
+        f.slider(
+            "Velocity + accel prediction lead", self.vrc_lead_ms, 0.0, 40.0, 2.0, unit="ms", fmt="{:.0f}",
+            tip="Extrapolates tracker positions slightly forward in time using filtered velocity and acceleration to offset camera/inference latency.",
+        )
+        self.vrc_accel_strength = tk.DoubleVar(value=0.0)
+        f.slider(
+            "Acceleration prediction strength", self.vrc_accel_strength, 0.0, 2.0, 0.1, fmt="{:.1f}",
+            tip="Controls how strongly acceleration contributes to prediction lead, helping trackers follow speeding up and slowing down sooner.",
+        )

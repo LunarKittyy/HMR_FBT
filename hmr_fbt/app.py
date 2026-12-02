@@ -1,0 +1,841 @@
+"""Main application window, settings and the tracking pipeline lifecycle."""
+from __future__ import annotations
+
+import json
+import sys
+import threading
+import time
+import tkinter as tk
+from tkinter import ttk
+
+import cv2
+import numpy as np
+
+from . import APP_VERSION, ROOT_DIR
+from .camera import CameraGrabber, open_camera
+from .runtime import ensure_ort_runtime, ensure_trt_cache, resolve_device_id
+from .tabs import TabsMixin
+from .ui import ACCENT, AMBER, BG, BORDER, GREEN, GREEN_HOVER, INPUT_BG, MUTED, RED, RED_HOVER, SURFACE, TEXT, VIEWPORT_BG, attach_tooltip
+from .viewport import ViewportMixin
+
+
+class App(TabsMixin, ViewportMixin, tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title(f"HMR_FBT v{APP_VERSION}")
+        self.geometry("1280x820")
+        self.minsize(1060, 680)
+        self.configure(bg=BG)
+
+        self.process = None
+        self._starting = False
+        self._failed = False
+        self.stop_event = threading.Event()
+        self._photo = None
+        self._photo_size = None
+        self._fps_ts: list[float] = []
+        self._stats = {"det_ms": 0.0, "hmr_ms": 0.0, "persons": 0, "fps": 0.0}
+        self._last_3d_result = None
+        self._last_vrc_trackers = None
+        self._last_raw_joints = None
+        self._calib_frames: list[np.ndarray] = []
+        self._calib_waiting_tpose = False
+        self._calib_prev_joints: np.ndarray | None = None
+        self._calibrating = False
+        self._calib_mode = "stand"
+        self._osc_streamer = None
+        self._cached_hmr = None
+        self._cached_hmr_key = None
+        self._cached_detector = None
+        self._cached_det_key = None
+        self._smoother = None
+        self._ui_lock = threading.Lock()
+        self._pending_ui = None
+        self._ui_scheduled = False
+        self._pipeline_lock = threading.Lock()
+        self._reload_after_id = None
+        self._reloading_models = False
+        self._camera_dirty = threading.Event()
+
+        self._build_ui()
+        self._default_settings = self._snapshot_settings()
+        self._load_settings()
+        self._bind_realtime_settings()
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    # ---------------- UI ----------------
+    def _configure_styles(self) -> None:
+        style = ttk.Style(self)
+        style.theme_use("clam")
+        style.configure(
+            "App.TCombobox", fieldbackground=INPUT_BG, background=INPUT_BG,
+            foreground=TEXT, arrowcolor=MUTED, bordercolor=BORDER,
+            lightcolor=BORDER, darkcolor=BORDER, padding=5,
+        )
+        style.map(
+            "App.TCombobox",
+            fieldbackground=[("readonly", INPUT_BG)],
+            foreground=[("readonly", TEXT)],
+            bordercolor=[("focus", ACCENT)],
+        )
+        style.configure(
+            "App.TSpinbox", fieldbackground=INPUT_BG, background=INPUT_BG,
+            foreground=TEXT, bordercolor=BORDER, arrowcolor=MUTED, arrowsize=12, padding=4,
+        )
+        style.configure("App.TNotebook", background=BG, borderwidth=0, tabmargins=(0, 0, 0, 0))
+        style.configure(
+            "App.TNotebook.Tab", background=SURFACE, foreground=MUTED,
+            padding=(12, 7), font=("Segoe UI", 9, "bold"), borderwidth=0,
+        )
+        style.map(
+            "App.TNotebook.Tab",
+            background=[("selected", INPUT_BG)],
+            foreground=[("selected", TEXT)],
+        )
+        style.configure(
+            "Vertical.TScrollbar", background=SURFACE, troughcolor=BG,
+            bordercolor=BG, arrowcolor=MUTED, relief="flat",
+        )
+
+    def _build_ui(self) -> None:
+        self._configure_styles()
+
+        # Header
+        header = tk.Frame(self, bg=BG)
+        header.grid(row=0, column=0, sticky="ew", padx=18, pady=(14, 10))
+        header.columnconfigure(1, weight=1)
+
+        title_box = tk.Frame(header, bg=BG)
+        title_box.grid(row=0, column=0, sticky="w")
+        tk.Label(title_box, text="HMR_FBT", bg=BG, fg=TEXT, font=("Segoe UI Semibold", 17)).pack(side="left")
+        tk.Label(title_box, text=f"VRChat Full-Body Tracking · InstantHMR · v{APP_VERSION}", bg=BG, fg=MUTED, font=("Segoe UI", 10)).pack(
+            side="left", padx=(10, 0), pady=(4, 0)
+        )
+
+        right_hdr = tk.Frame(header, bg=BG)
+        right_hdr.grid(row=0, column=1, sticky="e")
+        self.stats_label = tk.Label(right_hdr, text="", bg=BG, fg=MUTED, font=("Consolas", 9))
+        self.stats_label.pack(side="left", padx=(0, 14))
+        self.state_badge = tk.Label(
+            right_hdr, text="IDLE", bg=INPUT_BG, fg=MUTED,
+            font=("Segoe UI", 8, "bold"), padx=10, pady=4,
+            highlightthickness=1, highlightbackground=BORDER,
+        )
+        self.state_badge.pack(side="left")
+
+        # Main body
+        body = tk.Frame(self, bg=BG)
+        body.grid(row=1, column=0, sticky="nsew", padx=18, pady=(0, 10))
+
+        sidebar_wrap = tk.Frame(body, bg=BG, width=332)
+        sidebar_wrap.pack(side="left", fill="y")
+        sidebar_wrap.pack_propagate(False)
+
+        sash = tk.Frame(body, bg=BG, width=8, cursor="sb_h_double_arrow")
+        sash.pack(side="left", fill="y")
+        sash.pack_propagate(False)
+
+        right = tk.Frame(body, bg=BG)
+        right.pack(side="left", fill="both", expand=True)
+
+        nb = ttk.Notebook(sidebar_wrap, style="App.TNotebook")
+        nb.pack(fill="both", expand=True)
+
+        def _make_tab(title: str):
+            outer = tk.Frame(nb, bg=BG)
+            nb.add(outer, text=title)
+            cv = tk.Canvas(outer, bg=SURFACE, highlightthickness=1, highlightbackground=BORDER)
+            sb = ttk.Scrollbar(outer, orient="vertical", command=cv.yview)
+            inner = tk.Frame(cv, bg=SURFACE)
+            win = cv.create_window((0, 0), window=inner, anchor="nw")
+            cv.configure(yscrollcommand=sb.set)
+            cv.pack(side="left", fill="both", expand=True)
+            sb.pack(side="right", fill="y")
+            cv.bind("<Configure>", lambda e, c=cv, w=win: c.itemconfigure(w, width=e.width))
+            inner.bind("<Configure>", lambda e, c=cv: c.configure(scrollregion=c.bbox("all")))
+            for widget in (cv, inner):
+                widget.bind("<MouseWheel>", lambda e, c=cv: c.yview_scroll(int(-e.delta / 120), "units"))
+            inner.columnconfigure(0, weight=1)
+            return inner, cv
+
+        tab_track, c_track = _make_tab("Tracking")
+        tab_cal, c_cal = _make_tab("Calibrate")
+        tab_off, c_off = _make_tab("Offsets")
+        tab_adv, c_adv = _make_tab("Advanced")
+
+        self._build_tracking_tab(tab_track)
+        self._build_calibrate_tab(tab_cal)
+        self._build_offsets_tab(tab_off)
+        self._build_advanced_tab(tab_adv)
+        for cv in (c_track, c_cal, c_off, c_adv):
+            cv.configure(scrollregion=cv.bbox("all"))
+
+        tab_console = tk.Frame(nb, bg=SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        nb.add(tab_console, text="Console")
+        self._build_console_tab(tab_console)
+        self.after(100, self._poll_console_logs)
+
+        def _sash_start(e):
+            sash.grab_set()
+            sash.bind("<B1-Motion>", _sash_move)
+
+        def _sash_move(e):
+            body_w = max(body.winfo_width(), 1)
+            new_w = max(250, min(int(e.x_root - body.winfo_rootx()), int(body_w * 0.50), 520))
+            sidebar_wrap.configure(width=new_w)
+
+        def _sash_end(e):
+            sash.grab_release()
+            sash.unbind("<B1-Motion>")
+
+        sash.bind("<ButtonPress-1>", _sash_start)
+        sash.bind("<ButtonRelease-1>", _sash_end)
+
+        # Right viewports
+        preview_card = tk.Frame(right, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
+        preview_card.pack(side="top", fill="x")
+        preview_card.pack_propagate(False)
+        tk.Label(
+            preview_card, text="CAMERA FEED", bg=SURFACE, fg=MUTED,
+            font=("Segoe UI", 8, "bold"), anchor="w",
+        ).pack(side="top", fill="x", padx=12, pady=(8, 4))
+        self.preview_label = tk.Label(
+            preview_card, bg=VIEWPORT_BG, text="Camera preview",
+            fg=MUTED, font=("Segoe UI", 11),
+        )
+        self.preview_label.pack(side="top", fill="both", expand=True, padx=8, pady=(0, 8))
+
+        sash_h = tk.Frame(right, bg=BG, height=8, cursor="sb_v_double_arrow")
+        sash_h.pack(side="top", fill="x")
+        sash_h.pack_propagate(False)
+
+        p3d_card = tk.Frame(right, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
+        p3d_card.pack(side="top", fill="both", expand=True)
+        tk.Label(
+            p3d_card, text="3D SKELETON", bg=SURFACE, fg=MUTED,
+            font=("Segoe UI", 8, "bold"), anchor="w",
+        ).pack(side="top", fill="x", padx=12, pady=(8, 4))
+        self.p3d_canvas = tk.Canvas(p3d_card, bg=VIEWPORT_BG, highlightthickness=0)
+        self.p3d_canvas.pack(side="top", fill="both", expand=True, padx=8, pady=(0, 8))
+        self.p3d_canvas.bind("<Configure>", lambda e: self._on_3d_resize())
+
+        def _sash_h_start(e):
+            sash_h.grab_set()
+            sash_h.bind("<B1-Motion>", _sash_h_move)
+
+        def _sash_h_move(e):
+            h = max(right.winfo_height(), 1)
+            new_h = max(160, min(int(e.y_root - right.winfo_rooty()), h - 160))
+            preview_card.configure(height=new_h)
+
+        def _sash_h_end(e):
+            sash_h.grab_release()
+            sash_h.unbind("<B1-Motion>")
+
+        sash_h.bind("<ButtonPress-1>", _sash_h_start)
+        sash_h.bind("<ButtonRelease-1>", _sash_h_end)
+
+        self._right_pane = right
+        self._preview_card = preview_card
+        self._sash_h = sash_h
+        self._p3d_card = p3d_card
+
+        def _fit_preview_height():
+            h = right.winfo_height()
+            if h < 200:
+                self.after(50, _fit_preview_height)
+                return
+            preview_card.configure(height=int(h * 0.58))
+            self._update_3d_panel_visibility()
+            self._draw_3d_empty()
+
+        self.after(60, _fit_preview_height)
+
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(1, weight=1)
+
+        # Action bar
+        actions = tk.Frame(self, bg=BG)
+        actions.grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 8))
+        actions.columnconfigure(0, weight=1)
+        actions.columnconfigure(1, weight=1)
+
+        self.start_btn = tk.Button(
+            actions, text="Start Tracking", command=self.start,
+            bg=GREEN, fg="#ffffff", activebackground=GREEN_HOVER, activeforeground="#ffffff",
+            font=("Segoe UI Semibold", 10), relief="flat", padx=18, pady=9, cursor="hand2",
+        )
+        self.start_btn.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        attach_tooltip(self.start_btn, "Start the camera capture, InstantHMR pose pipeline, and OSC output.")
+
+        self.stop_btn = tk.Button(
+            actions, text="Stop", command=self.stop,
+            bg=INPUT_BG, fg=MUTED, activebackground=RED_HOVER, activeforeground="#ffffff",
+            font=("Segoe UI Semibold", 10), relief="flat", padx=18, pady=9, cursor="hand2",
+            state="disabled",
+        )
+        self.stop_btn.grid(row=0, column=1, sticky="ew", padx=(6, 12))
+        attach_tooltip(self.stop_btn, "Stop tracking and release the camera.")
+
+        save_btn = tk.Button(
+            actions, text="Save Settings", command=self._save_settings,
+            bg=INPUT_BG, fg=TEXT, activebackground=BORDER, activeforeground=TEXT,
+            font=("Segoe UI", 9), relief="flat", padx=14, pady=9, cursor="hand2",
+            highlightthickness=1, highlightbackground=BORDER,
+        )
+        save_btn.grid(row=0, column=2, sticky="ns", padx=(0, 6))
+        attach_tooltip(save_btn, "Save all current settings and calibration values to hmr_fbt_settings.json.")
+
+        reset_btn = tk.Button(
+            actions, text="Reset Defaults", command=self._reset_settings,
+            bg=INPUT_BG, fg=MUTED, activebackground=BORDER, activeforeground=TEXT,
+            font=("Segoe UI", 9), relief="flat", padx=14, pady=9, cursor="hand2",
+            highlightthickness=1, highlightbackground=BORDER,
+        )
+        reset_btn.grid(row=0, column=3, sticky="ns")
+        attach_tooltip(reset_btn, "Restore all settings and calibration offsets to factory defaults.")
+
+        # Status bar
+        self.status = tk.StringVar(value="Ready")
+        status_bar = tk.Frame(self, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
+        status_bar.grid(row=3, column=0, sticky="ew")
+        tk.Label(
+            status_bar, textvariable=self.status, bg=SURFACE, fg=MUTED,
+            font=("Segoe UI", 9), anchor="w",
+        ).pack(side="left", padx=18, pady=6)
+
+
+    # ---------------- Settings ----------------
+    SETTINGS_PATH = ROOT_DIR / "hmr_fbt_settings.json"
+    _SETTING_VARS = (
+        "model", "fit", "device", "gpu", "detector", "max_persons", "det_stride", "det_conf",
+        "camera", "focal", "pose_filter", "pose_filter_strength", "vrc_deadzone_px",
+        "mirror", "ovl_skeleton", "ovl_filtered_skeleton", "ovl_3d_skeleton", "ovl_boxes", "ovl_timings",
+        "vrc_osc_enabled", "vrc_pitch", "vrc_roll", "vrc_yaw", "vrc_scale", "vrc_leg_scale",
+        "vrc_knee_straighten", "vrc_off_x", "vrc_off_y", "vrc_off_z", "vrc_real_height",
+        "vrc_head", "vrc_head_rot", "vrc_hips", "vrc_feet", "vrc_foot_rot",
+        "vrc_knees", "vrc_chest", "vrc_elbows",
+        "vrc_low_latency", "vrc_cam_drain", "vrc_high_prio", "vrc_target_fps", "vrc_lead_ms", "vrc_accel_strength",
+    )
+
+    def _snapshot_settings(self) -> dict:
+        return {
+            "vars": {k: getattr(self, k).get() for k in self._SETTING_VARS},
+            "offsets": {k: list(v) for k, v in self._vrc_offsets.items()},
+        }
+
+    def _apply_settings_dict(self, data: dict) -> None:
+        for k, val in data.get("vars", {}).items():
+            if hasattr(self, k):
+                try:
+                    getattr(self, k).set(val)
+                except Exception:
+                    pass
+        for k, vals in data.get("offsets", {}).items():
+            if k in self._vrc_offsets and len(vals) == 6:
+                self._vrc_offsets[k] = [float(x) for x in vals]
+        if hasattr(self, "_select_node_fn"):
+            self._select_node_fn(self._selected_tracker.get())
+
+    def _save_settings(self) -> None:
+        try:
+            self.SETTINGS_PATH.write_text(json.dumps(self._snapshot_settings(), indent=2), encoding="utf-8")
+            self.status.set("Settings saved")
+        except Exception as e:
+            self.status.set(f"Failed to save settings: {e}")
+
+    def _load_settings(self) -> None:
+        if not self.SETTINGS_PATH.exists():
+            return
+        try:
+            data = json.loads(self.SETTINGS_PATH.read_text(encoding="utf-8"))
+            self._apply_settings_dict(data)
+        except Exception:
+            pass
+
+    def _reset_settings(self) -> None:
+        self._apply_settings_dict(self._default_settings)
+        try:
+            if self.SETTINGS_PATH.exists():
+                self.SETTINGS_PATH.unlink()
+        except Exception:
+            pass
+        self.status.set("Settings reset to defaults")
+
+    # ---------------- Pipeline & Runtime ----------------
+    def _parse_focal(self) -> float | None:
+        s = self.focal.get().strip()
+        if not s:
+            return None
+        try:
+            return float(s)
+        except ValueError:
+            raise ValueError("Focal length must be a number")
+
+    def _current_pose_filter(self) -> tuple[str | None, float]:
+        kind = self.pose_filter.get()
+        strength = float(self.pose_filter_strength.get())
+        if kind == "none" or strength <= 0.0:
+            return None, strength
+        return kind, strength
+
+    def _bind_realtime_settings(self) -> None:
+        for var in (self.pose_filter, self.pose_filter_strength,
+                    self.det_conf, self.det_stride, self.max_persons, self.focal):
+            var.trace_add("write", lambda *_: self._apply_realtime_settings())
+        for var in (self.model, self.fit, self.device, self.gpu, self.detector):
+            var.trace_add("write", lambda *_: self._schedule_model_reload())
+        self.camera.trace_add("write", lambda *_: self._on_camera_change())
+        self.vrc_high_prio.trace_add("write", lambda *_: self._apply_process_priority())
+        self._apply_process_priority()
+
+    def _apply_process_priority(self) -> None:
+        if not sys.platform.startswith("win"):
+            return
+        try:
+            import ctypes
+            high = bool(self.vrc_high_prio.get())
+            k32 = ctypes.windll.kernel32
+            k32.GetCurrentProcess.restype = ctypes.c_void_p
+            k32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+            proc = k32.GetCurrentProcess()
+            k32.SetPriorityClass(proc, 0x00000080 if high else 0x00000020)
+            gdi32 = ctypes.windll.gdi32
+            gdi32.D3DKMTSetProcessSchedulingPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            gdi32.D3DKMTSetProcessSchedulingPriorityClass.restype = ctypes.c_int32
+            if high:
+                if gdi32.D3DKMTSetProcessSchedulingPriorityClass(proc, 4) != 0:
+                    gdi32.D3DKMTSetProcessSchedulingPriorityClass(proc, 3)
+            else:
+                gdi32.D3DKMTSetProcessSchedulingPriorityClass(proc, 1)
+        except Exception:
+            pass
+
+    def _on_camera_change(self) -> None:
+        if self.process is not None:
+            self._camera_dirty.set()
+
+    def _start_calibration(self, mode: str = "stand") -> None:
+        if self.process is None:
+            self.status.set("Start tracking first, then calibrate")
+            return
+        self._calib_frames = []
+        self._calib_prev_joints = None
+        self._calib_mode = mode
+        if mode == "toes":
+            self._calib_waiting_tpose = False
+            self._calibrating = True
+            self.status.set("Calibrating leg scale: touch hands to feet for 15 frames...")
+        else:
+            self._calib_waiting_tpose = True
+            self._calibrating = False
+            self.status.set("Waiting for T-pose... Stand in view and hold both arms out")
+
+    def _schedule_model_reload(self) -> None:
+        if self.process is None or self._starting:
+            return
+        if self._reload_after_id is not None:
+            self.after_cancel(self._reload_after_id)
+        self._reload_after_id = self.after(200, self._start_model_reload)
+
+    def _start_model_reload(self) -> None:
+        self._reload_after_id = None
+        if self.process is None or self._reloading_models:
+            return
+        self._reloading_models = True
+        self.status.set("Reloading model...")
+        threading.Thread(target=self._reload_models_worker, daemon=True).start()
+
+    def _reload_models_worker(self) -> None:
+        try:
+            new_pipe = self.build_pipeline()
+            if not self.stop_event.is_set() and self.process is not None:
+                with self._pipeline_lock:
+                    old_pipe = self.process
+                    self.process = new_pipe
+                if old_pipe is not None:
+                    old_pipe.close()
+                self.after(0, lambda: self.status.set("Tracking active"))
+            else:
+                new_pipe.close()
+        except Exception as e:
+            self.after(0, lambda e=e: self.status.set(f"Model reload failed: {e}"))
+        finally:
+            self._reloading_models = False
+
+    def _apply_realtime_settings(self) -> None:
+        pipeline = self.process
+        if pipeline is None:
+            return
+        try:
+            kind, strength = self._current_pose_filter()
+            if kind is None:
+                pipeline.hmr.pose_filter = None
+            elif pipeline.hmr.pose_filter is not None and pipeline.hmr.pose_filter.kind == kind:
+                pipeline.hmr.pose_filter.set_strength(strength)
+            else:
+                from instanthmr.smoothing import PoseFilter
+                pipeline.hmr.pose_filter = PoseFilter(kind, strength=strength)
+        except Exception:
+            pass
+
+        try:
+            pipeline.detector.confidence = float(self.det_conf.get())
+        except Exception:
+            pass
+        try:
+            pipeline.detector_stride = max(0, int(self.det_stride.get()))
+        except Exception:
+            pass
+        try:
+            mp = max(1, int(self.max_persons.get()))
+            if mp > pipeline.hmr.max_batch:
+                self._schedule_model_reload()
+            else:
+                pipeline.detector.max_persons = mp
+        except Exception:
+            pass
+        try:
+            pipeline.hmr.focal = self._parse_focal()
+        except Exception:
+            pass
+        try:
+            if self._smoother is not None:
+                if kind is None:
+                    self._smoother = None
+                else:
+                    self._smoother.set_strength(strength)
+        except Exception:
+            pass
+
+    def _notify(self, msg: str) -> None:
+        self.after(0, lambda: self.status.set(msg))
+        self.after(0, lambda: self._show_message(msg))
+    def build_pipeline(self):
+        from instanthmr import PosePipeline
+        from instanthmr.detector import PersonDetector
+        from instanthmr.inference import InstantHMR
+        from instanthmr.models import resolve_model
+
+        focal = self._parse_focal()
+        pose_filter, strength = self._current_pose_filter()
+        max_persons = int(self.max_persons.get())
+
+        model_name = self.model.get()
+        fit_val = int(self.fit.get())
+        device = self.device.get()
+        device_id = resolve_device_id(device, self.gpu.get(), self._gpus)
+        hmr_key = (model_name, fit_val, device, device_id, max_persons)
+        if self._cached_hmr is None or self._cached_hmr_key != hmr_key:
+            ensure_ort_runtime(device, self._notify)
+            model_path = resolve_model(model_name, fit_val)
+            if device == "tensorrt":
+                if not ensure_trt_cache(model_path, fit_val, focal, max_persons, self._notify, self.stop_event, device_id=device_id):
+                    return None
+            self._cached_hmr = InstantHMR(
+                model_path,
+                device=device, focal=focal, max_batch=max_persons, device_id=device_id,
+            )
+            self._cached_hmr.warmup(max_persons)
+            self._cached_hmr_key = hmr_key
+
+        det_key = (self.detector.get(),)
+        if self._cached_detector is None or self._cached_det_key != det_key:
+            self._cached_detector = PersonDetector(self.detector.get(), float(self.det_conf.get()), max_persons)
+            self._cached_detector(np.zeros((288, 288, 3), np.uint8))
+            self._cached_det_key = det_key
+
+        return PosePipeline(
+            model=self.model.get(), fit=int(self.fit.get()), device=self.device.get(),
+            detector=self.detector.get(), det_confidence=float(self.det_conf.get()),
+            max_persons=max_persons, detector_stride=int(self.det_stride.get()),
+            focal=focal, pose_filter=pose_filter, pose_filter_strength=strength,
+            async_detector=True, hmr=self._cached_hmr, detector_model=self._cached_detector,
+            device_id=device_id,
+        )
+
+    def start(self) -> None:
+        if self.process is not None or self._starting:
+            return
+        self._starting = True
+        self._failed = False
+        self._smoother = None
+        self.stop_event.clear()
+        self.start_btn.config(state="disabled", bg=INPUT_BG, fg=MUTED)
+        self.stop_btn.config(state="normal", bg=RED, fg="#ffffff")
+        self._stats_reset()
+        self._set_state("loading")
+
+        try:
+            dev_id = resolve_device_id(self.device.get(), self.gpu.get(), self._gpus)
+        except Exception:
+            dev_id = 0
+        models_cached = (
+            self._cached_hmr is not None
+            and self._cached_hmr_key == (self.model.get(), int(self.fit.get()), self.device.get(), dev_id, int(self.max_persons.get()))
+            and self._cached_detector is not None
+            and self._cached_det_key == (self.detector.get(),)
+        )
+        msg = "Opening camera..." if models_cached else "Loading models (first run downloads weights into models/)..."
+        self.status.set(msg)
+        self._show_message(msg)
+        threading.Thread(target=self._worker_thread, daemon=True).start()
+
+    def _worker_thread(self) -> None:
+        try:
+            pipeline = self.build_pipeline()
+        except Exception as e:
+            self.after(0, lambda e=e: self._fail(str(e)))
+            self.after(0, self._stopped)
+            return
+        if pipeline is None or self.stop_event.is_set():
+            self.after(0, self._stopped)
+            return
+        self.process = pipeline
+        self._run(pipeline)
+
+    def stop(self) -> None:
+        self.stop_event.set()
+
+    def _set_state(self, kind: str) -> None:
+        states = {
+            "idle": ("IDLE", MUTED, INPUT_BG),
+            "loading": ("LOADING", AMBER, INPUT_BG),
+            "running": ("LIVE", "#ffffff", GREEN),
+            "error": ("ERROR", "#ffffff", RED),
+        }
+        label, fg, bg = states.get(kind, ("IDLE", MUTED, INPUT_BG))
+        self.state_badge.config(text=label, fg=fg, bg=bg)
+
+    def _stats_reset(self) -> None:
+        self._fps_ts = []
+        self._stats = {"det_ms": 0.0, "hmr_ms": 0.0, "persons": 0, "fps": 0.0}
+        self.stats_label.config(text="")
+
+    def _show_message(self, text: str, fg: str = MUTED) -> None:
+        self._photo = None
+        self._photo_size = None
+        self.preview_label.config(image="", text=text, fg=fg, font=("Segoe UI", 11))
+
+    # ---------------- Capture Loop ----------------
+    def _run(self, pipeline) -> None:
+        cap = open_camera(int(self.camera.get()))
+        try:
+            self.after(0, lambda: self.status.set("Warming up camera..."))
+            self.after(0, lambda: self._show_message("Warming up camera..."))
+
+            warmup = 0
+            while not self.stop_event.is_set():
+                ok, frame = cap.read()
+                if ok and frame is not None and frame.size > 0:
+                    break
+                warmup += 1
+                if warmup > 200:
+                    raise RuntimeError("Camera timed out. Close other apps using the camera and retry.")
+                time.sleep(0.1)
+            if self.stop_event.is_set():
+                cap.release()
+                return
+
+            self.after(0, lambda: self._set_state("running"))
+            self.after(0, lambda: self.status.set("Tracking active"))
+
+            grabber = CameraGrabber(cap, drain_var=self.vrc_cam_drain)
+            last_seq = -1
+            frame_i = 0
+            last_frame_ts = time.perf_counter()
+            try:
+                while not self.stop_event.is_set():
+                    if self._camera_dirty.is_set():
+                        self._camera_dirty.clear()
+                        grabber.stop()
+                        cap.release()
+                        cap = open_camera(int(self.camera.get()))
+                        grabber = CameraGrabber(cap, drain_var=self.vrc_cam_drain)
+                        last_seq = -1
+                        last_frame_ts = time.perf_counter()
+                        self.after(0, lambda: self.status.set("Switched camera"))
+                        continue
+
+                    bgr, seq = grabber.read_latest(last_seq)
+                    if bgr is None:
+                        if time.perf_counter() - last_frame_ts > 10.0:
+                            raise RuntimeError("Camera stopped delivering frames.")
+                        time.sleep(0.001)
+                        continue
+
+                    last_seq = seq
+                    t_frame_start = time.perf_counter()
+                    last_frame_ts = t_frame_start
+                    frame_i += 1
+
+                    if self.mirror.get():
+                        bgr = cv2.flip(bgr, 1)
+                    rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+
+                    try:
+                        now_ts = time.time()
+                        with self._pipeline_lock:
+                            active_pipe = self.process or pipeline
+                            result = active_pipe(rgb, now_ts)
+                        kind, strength = self._current_pose_filter()
+                        if kind is not None and strength > 0.0:
+                            if self._smoother is None or getattr(self._smoother, "kind", None) != kind:
+                                from instanthmr.smoothing import TemporalSmoother
+                                self._smoother = TemporalSmoother(fields=("cam_trans",), strength=strength, kind=kind)
+                            result.persons = self._smoother(result.persons, now_ts)
+                    except Exception as e:
+                        raise RuntimeError(f"Pipeline error: {e}")
+
+                    if result.persons:
+                        from .calibration import calibrate_from_joints, calibrate_touch_toes, detect_tpose
+                        from .osc import VRChatOSCStreamer, extract_trackers
+                        raw_j = result.persons[0].joints_3d_cam
+                        self._last_raw_joints = raw_j
+
+                        if self._calib_waiting_tpose:
+                            ok_tp, hint = detect_tpose(raw_j, self._calib_prev_joints)
+                            self._calib_prev_joints = raw_j.copy()
+                            if ok_tp:
+                                self._calib_waiting_tpose = False
+                                self._calibrating = True
+                                self._calib_frames = []
+                                self.after(0, lambda: self.status.set("T-pose detected! Hold still (0/15)..."))
+                            elif frame_i % 8 == 0:
+                                self.after(0, lambda h=hint: self.status.set(f"Waiting for T-pose: {h}"))
+                        elif self._calibrating:
+                            self._calib_frames.append(raw_j.copy())
+                            if self._calib_mode == "stand" and len(self._calib_frames) % 3 == 0:
+                                n_f = len(self._calib_frames)
+                                self.after(0, lambda n=n_f: self.status.set(f"Calibrating T-pose ({n}/15)..."))
+                            if len(self._calib_frames) >= 15:
+                                frames = list(self._calib_frames)
+                                mode = self._calib_mode
+                                self._calibrating = False
+                                self._calib_frames = []
+                                if mode == "toes":
+                                    ls = calibrate_touch_toes(frames, float(self.vrc_pitch.get()), float(self.vrc_roll.get()))
+                                    self.after(0, lambda val=ls: (
+                                        self.vrc_leg_scale.set(val),
+                                        self.status.set(f"Calibrated leg scale: {val}"),
+                                    ))
+                                else:
+                                    rh_s = self.vrc_real_height.get().strip()
+                                    rh = float(rh_s) if rh_s else None
+                                    pitch_d, roll_d, depth_d, sc = calibrate_from_joints(frames, real_height_m=rh)
+
+                                    def _apply_cal(p=pitch_d, r=roll_d, d=depth_d, s=sc):
+                                        self.vrc_pitch.set(p)
+                                        self.vrc_roll.set(r)
+                                        self.vrc_off_z.set(d)
+                                        if s is not None:
+                                            self.vrc_scale.set(s)
+                                        self.status.set(
+                                            f"Calibrated: pitch {p} deg, roll {r} deg, Z {d} m"
+                                            + (f", scale {s}" if s else "")
+                                        )
+
+                                    self.after(0, _apply_cal)
+
+                        self._last_vrc_trackers = extract_trackers(
+                            raw_j,
+                            pitch_deg=float(self.vrc_pitch.get()),
+                            roll_deg=float(self.vrc_roll.get()),
+                            yaw_deg=float(self.vrc_yaw.get()),
+                            scale=float(self.vrc_scale.get()),
+                            leg_scale=float(self.vrc_leg_scale.get()),
+                            knee_straighten=float(self.vrc_knee_straighten.get()),
+                            offset_xyz=(
+                                float(self.vrc_off_x.get()),
+                                float(self.vrc_off_y.get()),
+                                float(self.vrc_off_z.get()),
+                            ),
+                            vertices_cam=result.persons[0].vertices_cam,
+                        )
+                        if self.vrc_osc_enabled.get():
+                            if self._osc_streamer is None:
+                                self._osc_streamer = VRChatOSCStreamer()
+                            self._osc_streamer.send(
+                                self._last_vrc_trackers,
+                                head=bool(self.vrc_head.get()),
+                                head_rot=bool(self.vrc_head_rot.get()),
+                                hips=bool(self.vrc_hips.get()),
+                                feet=bool(self.vrc_feet.get()),
+                                foot_rot=bool(self.vrc_foot_rot.get()),
+                                knees=bool(self.vrc_knees.get()),
+                                chest=bool(self.vrc_chest.get()),
+                                elbows=bool(self.vrc_elbows.get()),
+                                lead_ms=float(self.vrc_lead_ms.get()),
+                                accel_strength=float(self.vrc_accel_strength.get()),
+                                timestamp=now_ts,
+                                offsets={k: tuple(v) for k, v in self._vrc_offsets.items()},
+                                deadzone_px=float(self.vrc_deadzone_px.get()),
+                                focal_px=float(getattr(result.persons[0], "focal_length", 1081.37)),
+                            )
+                    else:
+                        self._last_vrc_trackers = None
+
+                    self._record_stats(result)
+                    preview_stride = 4 if self.vrc_low_latency.get() else 1
+                    if frame_i % preview_stride == 0:
+                        self._draw_2d_overlay(bgr, result)
+                        self._schedule_ui_update(bgr, result)
+
+                    tfps = int(self.vrc_target_fps.get())
+                    if tfps > 0:
+                        rem = (1.0 / tfps) - (time.perf_counter() - t_frame_start)
+                        if rem > 0.001:
+                            time.sleep(rem)
+            finally:
+                grabber.stop()
+        except Exception as e:
+            self.after(0, lambda e=e: self._fail(str(e)))
+        finally:
+            cap.release()
+            with self._pipeline_lock:
+                if self.process is not None and self.process is not pipeline:
+                    self.process.close()
+            pipeline.close()
+            self.after(0, self._stopped)
+
+    def _record_stats(self, result) -> None:
+        now = time.perf_counter()
+        self._fps_ts.append(now)
+        self._fps_ts = [t for t in self._fps_ts if now - t < 2.0]
+        fps = len(self._fps_ts) / 2.0 if self._fps_ts else 0.0
+        self._stats = {
+            "det_ms": result.detector_ms,
+            "hmr_ms": result.hmr_ms,
+            "persons": len(result.persons),
+            "fps": fps,
+        }
+
+    def _fail(self, message: str) -> None:
+        self.stop_event.set()
+        self._failed = True
+        self._starting = False
+        self._set_state("error")
+        self.status.set(f"Error: {message}")
+        self._show_message(message, fg=RED)
+        self._draw_3d_empty()
+        self._last_3d_result = None
+
+    def _stopped(self) -> None:
+        self.process = None
+        self._starting = False
+        if self.stop_event.is_set():
+            self.start_btn.config(state="normal", bg=GREEN, fg="#ffffff")
+            self.stop_btn.config(state="disabled", bg=INPUT_BG, fg=MUTED)
+            if not self._failed:
+                self._set_state("idle")
+                self.status.set("Stopped")
+        self._failed = False
+        self._last_3d_result = None
+
+    def _on_close(self) -> None:
+        self.stop_event.set()
+        self.destroy()
+
+    def run(self) -> None:
+        self.mainloop()
+

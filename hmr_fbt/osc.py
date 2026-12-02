@@ -2,23 +2,15 @@
 from __future__ import annotations
 
 import math
-import sys
-from pathlib import Path
 
 import numpy as np
-
-from pythonosc.udp_client import SimpleUDPClient
-
-_REPO = Path(__file__).resolve().parent / "InstantHMR"
-if str(_REPO) not in sys.path:
-    sys.path.insert(0, str(_REPO))
-
 from instanthmr import JOINT_NAMES
+from pythonosc.udp_client import SimpleUDPClient
 
 JOINT_IDX = {name: i for i, name in enumerate(JOINT_NAMES)}
 
 
-def _rot_pitch_roll(pitch_deg: float, roll_deg: float, yaw_deg: float = 0.0) -> np.ndarray:
+def rot_pitch_roll(pitch_deg: float, roll_deg: float, yaw_deg: float = 0.0) -> np.ndarray:
     """3x3 rotation matrix for camera Pitch (X), Yaw (Y), Roll (Z) in Unity left-handed coords."""
     p = math.radians(pitch_deg)
     y = math.radians(yaw_deg)
@@ -32,64 +24,6 @@ def _rot_pitch_roll(pitch_deg: float, roll_deg: float, yaw_deg: float = 0.0) -> 
     return ry @ rz @ rx
 
 
-def calibrate_from_joints(joints_seq: list[np.ndarray], real_height_m: float | None = None) -> tuple[float, float, float, float | None]:
-    """Estimate (pitch_deg, roll_deg, depth_offset, scale) from standing/T-pose joints_3d_cam frames."""
-    j = np.mean(np.stack([np.asarray(x, np.float32) for x in joints_seq], axis=0), axis=0)
-    u = -j  # Unity coords before pitch/roll
-
-    hip_r = u[JOINT_IDX["right_hip"]] - u[JOINT_IDX["left_hip"]]
-    sh_r = u[JOINT_IDX["right_shoulder"]] - u[JOINT_IDX["left_shoulder"]]
-    horiz = 0.5 * (hip_r + sh_r)
-    roll_deg = -math.degrees(math.atan(float(horiz[1]) / float(horiz[0]))) if abs(float(horiz[0])) > 1e-6 else 0.0
-
-    # Apply roll first, then measure forward/back pitch of the body axis (ankles -> shoulders)
-    r_mat = _rot_pitch_roll(0.0, roll_deg)
-    u_r = u @ r_mat.T
-    ankles = 0.5 * (u_r[JOINT_IDX["left_ankle"]] + u_r[JOINT_IDX["right_ankle"]])
-    shoulders = 0.5 * (u_r[JOINT_IDX["left_shoulder"]] + u_r[JOINT_IDX["right_shoulder"]])
-    up_vec = shoulders - ankles
-    pitch_deg = math.degrees(math.atan2(-float(up_vec[2]), float(up_vec[1])))
-
-    rot = _rot_pitch_roll(pitch_deg, roll_deg)
-    u_rot = u @ rot.T
-    scale = None
-    if real_height_m is not None and real_height_m > 0.5:
-        ears_y = 0.5 * float(u_rot[JOINT_IDX["left_ear"], 1] + u_rot[JOINT_IDX["right_ear"], 1])
-        ankles_y = 0.5 * float(u_rot[JOINT_IDX["left_ankle"], 1] + u_rot[JOINT_IDX["right_ankle"], 1])
-        # Ears->ankles + ~0.18m (top of head + sole) approximates standing stature
-        est_h = max(0.5, (ears_y - ankles_y) + 0.18)
-        scale = max(0.5, min(1.5, round(float(real_height_m) / est_h, 2)))
-
-    s_val = scale if scale is not None else 1.0
-    head = 0.5 * (u_rot[JOINT_IDX["left_ear"]] + u_rot[JOINT_IDX["right_ear"]]) * s_val
-    depth_offset = -float(head[2])
-
-    return (
-        max(-45.0, min(45.0, round(pitch_deg, 1))),
-        max(-45.0, min(45.0, round(roll_deg, 1))),
-        max(-2.0, min(2.0, round(depth_offset, 2))),
-        scale,
-    )
-
-
-def calibrate_touch_toes(joints_seq: list[np.ndarray], pitch_deg: float = 0.0, roll_deg: float = 0.0) -> float:
-    """Estimate leg_scale from frames where hands touch feet/toes."""
-    j = np.mean(np.stack([np.asarray(x, np.float32) for x in joints_seq], axis=0), axis=0)
-    rot = _rot_pitch_roll(pitch_deg, roll_deg)
-    u = -j @ rot.T
-    pelvis = 0.5 * (u[JOINT_IDX["left_hip"]] + u[JOINT_IDX["right_hip"]])
-    l_hand = u[JOINT_IDX["left_wrist"]]
-    r_hand = u[JOINT_IDX["right_wrist"]]
-    l_foot = 0.5 * (u[JOINT_IDX["left_ankle"]] + u[JOINT_IDX["left_big_toe_tip"]])
-    r_foot = 0.5 * (u[JOINT_IDX["right_ankle"]] + u[JOINT_IDX["right_big_toe_tip"]])
-    d_hand = 0.5 * (float(np.linalg.norm(l_hand - pelvis)) + float(np.linalg.norm(r_hand - pelvis)))
-    d_foot = 0.5 * (float(np.linalg.norm(l_foot - pelvis)) + float(np.linalg.norm(r_foot - pelvis)))
-    if d_foot < 0.1:
-        return 1.0
-    return max(0.7, min(1.4, round(d_hand / d_foot, 2)))
-
-
-# Centerline MHR mesh vertex pairs (sternum/spine at upper chest and front/back at pelvis)
 _CHEST_FRONT_V = 5692
 _CHEST_BACK_V = 5760
 _PELVIS_FRONT_V = 5718
@@ -122,7 +56,7 @@ def extract_trackers(
         j[:, 2] += z_shift
 
     # OpenCV (+X right, +Y down, +Z forward) -> Unity front-facing (-X, -Y, -Z)
-    rot = _rot_pitch_roll(pitch_deg, roll_deg, yaw_deg)
+    rot = rot_pitch_roll(pitch_deg, roll_deg, yaw_deg)
     off_arr = np.array([float(offset_xyz[0]), float(offset_xyz[1]), float(offset_xyz[2]) + float(depth_offset)], np.float32)
     u = (-j @ rot.T) * float(scale) + off_arr
 

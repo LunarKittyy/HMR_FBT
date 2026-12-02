@@ -84,12 +84,12 @@ namespace HMRFBTLauncher
             string pythonExe = Path.Combine(venvDir, "Scripts", "python.exe");
             string pythonwExe = Path.Combine(venvDir, "Scripts", "pythonw.exe");
             string readyMarker = Path.Combine(venvDir, ".hmr_fbt_ready");
-            string guiScript = Path.Combine(baseDir, "hmr_fbt_gui.py");
+            string guiEntry = Path.Combine(baseDir, "hmr_fbt", "__main__.py");
 
-            if (!File.Exists(guiScript))
+            if (!File.Exists(guiEntry))
             {
                 MessageBox.Show(
-                    "Could not find hmr_fbt_gui.py in:\n" + baseDir,
+                    "Could not find hmr_fbt\\__main__.py in:\n" + baseDir,
                     "HMR_FBT",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error);
@@ -107,7 +107,7 @@ namespace HMRFBTLauncher
                     Console.WriteLine();
                     Console.WriteLine("[4/4] Launching HMR_FBT GUI (waiting for window)...");
 
-                    if (!LaunchAndWaitForGui(pythonwExe, guiScript, baseDir))
+                    if (!LaunchAndWaitForGui(pythonwExe, baseDir))
                     {
                         Console.WriteLine("Press any key to exit...");
                         try { Console.ReadKey(true); } catch { }
@@ -143,7 +143,7 @@ namespace HMRFBTLauncher
                 var psi = new ProcessStartInfo
                 {
                     FileName = pythonwExe,
-                    Arguments = "\"" + guiScript + "\"",
+                    Arguments = "-m hmr_fbt",
                     WorkingDirectory = baseDir,
                     UseShellExecute = false
                 };
@@ -296,12 +296,12 @@ namespace HMRFBTLauncher
             }
         }
 
-        private static bool LaunchAndWaitForGui(string pythonwExe, string guiScript, string workingDir)
+        private static bool LaunchAndWaitForGui(string pythonwExe, string workingDir)
         {
             var psi = new ProcessStartInfo
             {
                 FileName = pythonwExe,
-                Arguments = "\"" + guiScript + "\"",
+                Arguments = "-m hmr_fbt",
                 WorkingDirectory = workingDir,
                 UseShellExecute = false
             };
