@@ -78,6 +78,68 @@ def make_button(parent: tk.Misc, text: str, command, fg: str = TEXT, bg: str = I
     )
 
 
+class Slider(tk.Canvas):
+    """Flat slider: filled track from the origin (zero when the range spans it) and a crisp bar thumb."""
+
+    TRACK_H, THUMB_W, THUMB_H = 4, 4, 16
+
+    def __init__(self, parent: tk.Misc, var: tk.Variable, from_: float, to: float, resolution: float):
+        super().__init__(parent, height=self.THUMB_H, bg=SURFACE, highlightthickness=0, bd=0,
+                         cursor="hand2", takefocus=1)
+        self.var, self.lo, self.hi, self.step = var, float(from_), float(to), float(resolution)
+        self.origin = 0.0 if self.lo < 0.0 < self.hi else self.lo
+        self._hover = False
+        var.trace_add("write", lambda *_: self._draw())
+        self.bind("<Configure>", lambda _e: self._draw())
+        self.bind("<Button-1>", self._on_pointer)
+        self.bind("<B1-Motion>", self._on_pointer)
+        self.bind("<Enter>", lambda _e: self._set_hover(True))
+        self.bind("<Leave>", lambda _e: self._set_hover(False))
+        self.bind("<Left>", lambda _e: self._nudge(-1))
+        self.bind("<Right>", lambda _e: self._nudge(1))
+
+    def _span(self) -> tuple[int, int]:
+        half = self.THUMB_W // 2
+        return half, max(self.winfo_width() - half, half + 1)
+
+    def _value(self) -> float:
+        try:
+            return min(max(float(self.var.get()), self.lo), self.hi)
+        except (tk.TclError, ValueError):
+            return self.lo
+
+    def _x_for(self, v: float) -> float:
+        x0, x1 = self._span()
+        return x0 + (v - self.lo) / (self.hi - self.lo) * (x1 - x0)
+
+    def _set(self, v: float) -> None:
+        v = min(max(round((v - self.lo) / self.step) * self.step + self.lo, self.lo), self.hi)
+        self.var.set(int(round(v)) if isinstance(self.var, tk.IntVar) else round(v, 6))
+
+    def _on_pointer(self, e) -> None:
+        self.focus_set()
+        x0, x1 = self._span()
+        self._set(self.lo + (e.x - x0) / (x1 - x0) * (self.hi - self.lo))
+
+    def _nudge(self, direction: int) -> None:
+        self._set(self._value() + direction * self.step)
+
+    def _set_hover(self, on: bool) -> None:
+        self._hover = on
+        self._draw()
+
+    def _draw(self) -> None:
+        self.delete("all")
+        w, mid = self.winfo_width(), self.THUMB_H // 2
+        ty = mid - self.TRACK_H // 2
+        self.create_rectangle(0, ty, w, ty + self.TRACK_H, fill=BORDER, width=0)
+        x, xo = round(self._x_for(self._value())), round(self._x_for(self.origin))
+        self.create_rectangle(min(x, xo), ty, max(x, xo), ty + self.TRACK_H, fill=ACCENT, width=0)
+        half = self.THUMB_W // 2
+        self.create_rectangle(x - half, 0, x - half + self.THUMB_W, self.THUMB_H,
+                              fill="#ffffff" if self._hover else TEXT, width=0)
+
+
 class Tooltip:
     """Lightweight hover tooltip for Tkinter widgets."""
 
@@ -239,13 +301,8 @@ class TabForm:
         var.trace_add("write", _sync_label)
         _sync_label()
 
-        sc = tk.Scale(
-            self.parent, variable=var, from_=from_, to=to, resolution=resolution,
-            orient="horizontal", showvalue=False, bg=SURFACE, fg=TEXT,
-            troughcolor=INPUT_BG, activebackground=ACCENT, highlightthickness=0, bd=0,
-            sliderlength=14, width=10,
-        )
-        sc.grid(row=self.row, column=0, sticky="ew", padx=PAD, pady=(0, SP_XS))
+        sc = Slider(self.parent, var, from_, to, resolution)
+        sc.grid(row=self.row, column=0, sticky="ew", padx=PAD, pady=(SP_XS, SP_SM))
         self.row += 1
         attach_tooltip((hdr, lbl, val_lbl, sc), tip)
 
