@@ -7,7 +7,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from . import CONSOLE_QUEUE
-from .runtime import AUTO_GPU_LABEL, DEVICES, RUNTIME_BY_LABEL, RUNTIME_LABELS, enumerate_gpus
+from .runtime import AUTO_GPU_LABEL, DEVICES, RUNTIME_BY_LABEL, RUNTIME_LABELS, effective_device, enumerate_gpus
 from .ui import (
     ACCENT, BG, BORDER, PAD, SP_SM, SP_XS, FONT_BODY_BOLD, FONT_CAPTION, FONT_CAPTION_BOLD, FONT_MONO, INPUT_BG, MUTED, RED,
     SURFACE, TEXT, VIEWPORT_BG, TabForm, attach_tooltip, make_button, make_check,
@@ -96,7 +96,7 @@ class TabsMixin:
         )
         self._gpus = enumerate_gpus()
         has_nvidia = any(g["vendor_id"] == 0x10DE for g in self._gpus)
-        default_device = "tensorrt" if (has_nvidia or not sys.platform.startswith("win")) else "directml"
+        default_device = effective_device("tensorrt") if (has_nvidia or not sys.platform.startswith("win")) else "directml"
         self.device = tk.StringVar(value=default_device)
         self.device_label = tk.StringVar(value=RUNTIME_LABELS[default_device])
         self._syncing_device = False

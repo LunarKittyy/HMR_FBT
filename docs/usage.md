@@ -51,7 +51,7 @@ Most controls take effect while tracking. Changing Pose model, Kinematic fit cro
 | :--- | :--- | :--- |
 | Pose model | nano, tiny, small, medium, medium-commercial | InstantHMR backbone size. Medium is the most accurate, nano and tiny run faster. Medium-commercial has the lowest accuracy. |
 | Kinematic fit crops | 0, 1, 2 | Refines the 3D pose with an analytical kinematic fit. 2 is the most accurate, 0 turns the fit off for speed. |
-| Inference backend | TensorRT (NVIDIA), CUDA (NVIDIA), DirectML (any GPU), CPU (slow) | Hardware backend. Default is TensorRT with an NVIDIA GPU present and DirectML otherwise. TensorRT builds an engine cache on first use. CUDA needs an NVIDIA GPU supported by CUDA 12.8. DirectML covers AMD, Intel and integrated GPUs. |
+| Inference backend | TensorRT (NVIDIA), CUDA (NVIDIA), DirectML (any GPU), CPU (slow) | Hardware backend. Default is TensorRT with an NVIDIA GPU present and DirectML otherwise. TensorRT builds an engine cache on first use. NVIDIA GPUs older than the RTX 20 series run DirectML when TensorRT or CUDA is selected, because neither supports them in this build. DirectML covers AMD, Intel and integrated GPUs. |
 | GPU | Auto or a listed GPU | Chooses the GPU for inference. The list shows the GPUs Windows reports, with memory size. Auto uses device 0. |
 
 ### Detector
