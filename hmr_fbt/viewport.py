@@ -96,11 +96,11 @@ class ViewportMixin:
 
     def _show_frame(self, bgr: np.ndarray) -> None:
         h, w = bgr.shape[:2]
-        if self.preview_label.winfo_width() > 10:
-            max_w = max(640, self.preview_label.winfo_width() - 6)
-            if w > max_w:
-                scale = max_w / w
-                bgr = cv2.resize(bgr, (int(w * scale), int(h * scale)))
+        if self.preview_label.winfo_width() > 10 and self.preview_label.winfo_height() > 10:
+            # fit the whole frame inside the panel, so a wide window doesn't cut off the bottom
+            scale = min((self.preview_label.winfo_width() - 6) / w, (self.preview_label.winfo_height() - 6) / h)
+            if scale < 1.0:
+                bgr = cv2.resize(bgr, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
         rh, rw = rgb.shape[:2]
         pil_img = Image.fromarray(rgb)
