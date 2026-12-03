@@ -71,6 +71,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         self._default_settings = self._snapshot_settings()
         self._load_settings()
         self._bind_realtime_settings()
+        self._bind_autosave()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
     def _place_window(self, width: int, height: int, min_w: int, min_h: int) -> None:
@@ -389,12 +390,29 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         if hasattr(self, "_select_node_fn"):
             self._select_node_fn(self._selected_tracker.get())
 
-    def _save_settings(self) -> None:
+    def _save_settings(self, quiet: bool = False) -> None:
         try:
             self.SETTINGS_PATH.write_text(json.dumps(self._snapshot_settings(), indent=2), encoding="utf-8")
-            self.status.set("Settings saved")
+            if not quiet:
+                self.status.set("Settings saved")
         except Exception as e:
-            self.status.set(f"Failed to save settings: {e}")
+            if not quiet:    # autosave skips a half-typed number and saves on the next change
+                self.status.set(f"Failed to save settings: {e}")
+
+    def _bind_autosave(self) -> None:
+        """Save the settings half a second after the last change."""
+        self._autosave_after_id = None
+        for var in [getattr(self, name) for name in self._SETTING_VARS] + list(self._off_vars):
+            var.trace_add("write", lambda *_: self._schedule_autosave())
+
+    def _schedule_autosave(self) -> None:
+        if self._autosave_after_id is not None:
+            self.after_cancel(self._autosave_after_id)
+        self._autosave_after_id = self.after(500, self._autosave)
+
+    def _autosave(self) -> None:
+        self._autosave_after_id = None
+        self._save_settings(quiet=True)
 
     def _load_settings(self) -> None:
         if not self.SETTINGS_PATH.exists():
@@ -407,6 +425,9 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
 
     def _reset_settings(self) -> None:
         self._apply_settings_dict(self._default_settings)
+        if self._autosave_after_id is not None:    # keep the file deleted instead of autosaving the defaults
+            self.after_cancel(self._autosave_after_id)
+            self._autosave_after_id = None
         try:
             if self.SETTINGS_PATH.exists():
                 self.SETTINGS_PATH.unlink()
@@ -928,6 +949,9 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         self._last_3d_result = None
 
     def _on_close(self) -> None:
+        if self._autosave_after_id is not None:
+            self.after_cancel(self._autosave_after_id)
+            self._save_settings(quiet=True)
         self.stop_event.set()
         deadline = time.perf_counter() + 2.0
         while self._worker is not None and self._worker.is_alive() and time.perf_counter() < deadline:
