@@ -16,7 +16,7 @@ Messages appear in the status bar and in the camera feed area. See the Console t
 | Symptom | Cause | Fix |
 | :--- | :--- | :--- |
 | Status "Building TensorRT engine cache (first run may take 1-2 min)..." for a long time | TensorRT builds an engine for each new pose model and fit combination. | Wait. The build runs once and is cached in `models\trt_cache\`. Stop cancels it. |
-| Console shows "TensorRT and CUDA do not run on NVIDIA GPUs older than the RTX 20 series here; using DirectML." | The NVIDIA GPU is older than the RTX 20 series. | Nothing to fix. The app runs DirectML, which works on these GPUs. Pick DirectML as the backend to hide the message. |
+| Console shows "TensorRT 10 does not support NVIDIA GPUs older than Turing; using CUDA." | The NVIDIA GPU is older than the RTX 20 series. | Nothing to fix. The app runs CUDA, which works on these GPUs. Pick CUDA as the backend to hide the message. |
 | Error "Selected GPU '...' does not support CUDA. Switch Inference backend to DirectML or select Auto / an NVIDIA GPU." | TensorRT or CUDA is selected with a non-NVIDIA GPU in the **GPU** list. | Set **Inference backend** to DirectML, or set **GPU** to Auto or an NVIDIA GPU. |
 | Inference runs on the wrong GPU, for example the integrated one | **GPU** is on Auto, which uses device 0. | Pick the GPU you want in the **GPU** list. |
 | Error "Please save settings and restart HMR_FBT to switch from CUDA/TensorRT to DirectML." (or the reverse) | The two backends use different ONNX Runtime packages and only one can be loaded per session. | Click **Save Settings**, close the app and start it again. |

@@ -14,7 +14,7 @@ import numpy as np
 
 from . import APP_VERSION, ROOT_DIR
 from .camera import CameraGrabber, open_camera
-from .runtime import effective_device, ensure_ort_runtime, ensure_trt_cache, resolve_device_id
+from .runtime import ensure_ort_runtime, ensure_trt_cache, resolve_device_id
 from .tabs import TabsMixin
 from .ui import (
     TAB_IDLE, TAB_IDLE_TEXT,
@@ -589,7 +589,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
     def build_pipeline(self):
         from instanthmr import PosePipeline
         from instanthmr.detector import make_detector
-        from instanthmr.inference import InstantHMR
+        from instanthmr.inference import InstantHMR, pre_turing_nvidia
         from instanthmr.models import resolve_model
 
         focal = self._parse_focal()
@@ -598,15 +598,13 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
 
         model_name = self.model.get()
         fit_val = int(self.fit.get())
-        device = effective_device(self.device.get())
-        if device != self.device.get():
-            print("TensorRT and CUDA do not run on NVIDIA GPUs older than the RTX 20 series here; using DirectML.", flush=True)
+        device = self.device.get()
         device_id = resolve_device_id(device, self.gpu.get(), self._gpus)
         hmr_key = (model_name, fit_val, device, device_id, max_persons)
         if self._cached_hmr is None or self._cached_hmr_key != hmr_key:
             ensure_ort_runtime(device, self._notify)
             model_path = resolve_model(model_name, fit_val)
-            if device == "tensorrt":
+            if device == "tensorrt" and not pre_turing_nvidia():          # older GPUs run CUDA instead
                 if not ensure_trt_cache(model_path, fit_val, focal, max_persons, self._notify, self.stop_event, device_id=device_id):
                     return None
             self._cached_hmr = InstantHMR(
@@ -624,7 +622,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
             self._cached_detector, self._cached_det_key = detector, det_key
 
         return PosePipeline(
-            model=self.model.get(), fit=int(self.fit.get()), device=device,
+            model=self.model.get(), fit=int(self.fit.get()), device=self.device.get(),
             detector=self.detector.get(), det_confidence=float(self.det_conf.get()),
             max_persons=max_persons, detector_stride=int(self.det_stride.get()),
             focal=focal, pose_filter=pose_filter, pose_filter_strength=strength,
@@ -644,12 +642,12 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         self._set_state("loading")
 
         try:
-            dev_id = resolve_device_id(effective_device(self.device.get()), self.gpu.get(), self._gpus)
+            dev_id = resolve_device_id(self.device.get(), self.gpu.get(), self._gpus)
         except Exception:
             dev_id = 0
         models_cached = (
             self._cached_hmr is not None
-            and self._cached_hmr_key == (self.model.get(), int(self.fit.get()), effective_device(self.device.get()), dev_id, int(self.max_persons.get()))
+            and self._cached_hmr_key == (self.model.get(), int(self.fit.get()), self.device.get(), dev_id, int(self.max_persons.get()))
             and self._cached_detector is not None
             and self._cached_det_key == (self.detector.get(), self.device.get(), dev_id)
         )

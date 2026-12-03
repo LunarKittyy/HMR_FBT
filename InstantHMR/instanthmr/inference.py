@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import functools
 import math
 from dataclasses import dataclass
 from pathlib import Path
@@ -88,6 +89,32 @@ def providers_for(device: str, max_batch: int = 1, image_size: int = 288,
     return ["CPUExecutionProvider"]
 
 
+@functools.lru_cache(maxsize=None)
+def pre_turing_nvidia() -> bool:
+    """True when an NVIDIA GPU here is older than Turing (compute capability below 7.5), from nvidia-smi."""
+    import subprocess
+
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"], capture_output=True,
+                             text=True, timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+        return any(float(v) < 7.5 for v in out.split())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def _preload_cuda_libs(ort, device: str) -> None:
+    """Loads CUDA and cuDNN for onnxruntime, from the nvidia pip packages when PyTorch's copies lack kernels for the GPU."""
+    import importlib.util
+    import sys
+
+    spec = importlib.util.find_spec("nvidia.cudnn") if sys.platform.startswith("win") and device in ("cuda", "tensorrt") else None
+    # On Windows onnxruntime prefers PyTorch's bundled CUDA, whose cu128 build has no kernels for pre-Turing GPUs
+    if spec is None or "torch" in sys.modules or not pre_turing_nvidia():
+        ort.preload_dlls()
+        return
+    ort.preload_dlls(directory="")
+
+
 def migraphx_providers(device_id: int = 0) -> list:
     """MIGraphX in fp16 with compiled programs cached under models/, so only the first load compiles (about a minute)."""
     import os
@@ -120,8 +147,11 @@ class InstantHMR:
 
         if device not in DEVICES:
             raise ValueError(f"device must be one of {DEVICES}")
+        if device == "tensorrt" and pre_turing_nvidia():
+            print("TensorRT 10 does not support NVIDIA GPUs older than Turing; using CUDA.", flush=True)
+            device = "cuda"
         if hasattr(ort, "preload_dlls"):
-            ort.preload_dlls()
+            _preload_cuda_libs(ort, device)
         ort.set_default_logger_severity(3)
         options = ort.SessionOptions()
         options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL

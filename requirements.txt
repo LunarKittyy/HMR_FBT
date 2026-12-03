@@ -8,3 +8,5 @@ onnx
 onnxruntime-gpu[cuda,cudnn]==1.26.* ; platform_system != "Darwin"
 onnxruntime==1.26.* ; platform_system == "Darwin"
 tensorrt-cu12==10.15.* ; platform_system != "Darwin"
+# cuDNN 9.11 and newer have no kernels for NVIDIA GPUs older than Turing
+nvidia-cudnn-cu12<9.11 ; platform_system == "Windows"

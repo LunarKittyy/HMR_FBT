@@ -1,7 +1,6 @@
 """GPU enumeration, ONNX Runtime install and TensorRT cache build."""
 from __future__ import annotations
 
-import functools
 import os
 import shutil
 import subprocess
@@ -26,29 +25,14 @@ AUTO_GPU_LABEL = "Auto (Default GPU)"
 DML_ORT_DIR = ROOT_DIR / ".dml_ort"
 
 
-@functools.lru_cache(maxsize=None)
-def pre_turing_nvidia() -> bool:
-    """True when an NVIDIA GPU here is older than Turing (compute capability below 7.5), from nvidia-smi."""
-    try:
-        out = subprocess.run(["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"], capture_output=True,
-                             text=True, timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
-        return any(float(v) < 7.5 for v in out.split())
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return False
-
-
-def effective_device(device: str) -> str:
-    """The backend that actually runs: DirectML in place of TensorRT and CUDA on NVIDIA GPUs older than Turing."""
-    # TensorRT 10 refuses them, and the CUDA libraries bundled with PyTorch have no kernels for them
-    if device in ("tensorrt", "cuda") and sys.platform.startswith("win") and pre_turing_nvidia():
-        return "directml"
-    return device
-
-
 def default_device(gpus: list[dict]) -> str:
-    """TensorRT on NVIDIA (DirectML before Turing), DirectML for other GPUs on Windows; elsewhere whichever onnxruntime build is installed."""
+    """TensorRT on NVIDIA (CUDA before Turing), DirectML for other GPUs on Windows; elsewhere whichever onnxruntime build is installed."""
     if sys.platform.startswith("win"):
-        return effective_device("tensorrt") if any(g["vendor_id"] == 0x10DE for g in gpus) else "directml"
+        if not any(g["vendor_id"] == 0x10DE for g in gpus):
+            return "directml"
+        from instanthmr.inference import pre_turing_nvidia
+
+        return "cuda" if pre_turing_nvidia() else "tensorrt"
     from importlib.metadata import PackageNotFoundError, version
 
     for dist, device in (("onnxruntime-migraphx", "migraphx"), ("onnxruntime-gpu", "tensorrt")):

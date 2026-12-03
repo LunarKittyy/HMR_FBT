@@ -94,10 +94,21 @@ class PersonDetector:
         return boxes[order], scores[order]
 
 
-def export_onnx(variant: str) -> "Path":
-    """RF-DETR exported once to models/rfdetr/rfdetr-<variant>.onnx with torch on the CPU (a few seconds)."""
+def _child_env() -> dict:
+    """The environment for a child Python that imports this package the way the app does."""
+    import os
+    import sys
+
+    return dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
+
+
+def export_onnx(variant: str, in_process: bool = False) -> "Path":
+    """RF-DETR exported once to models/rfdetr/rfdetr-<variant>.onnx with torch on the CPU, in a child process so
+    torch and its CUDA libraries never load into the app."""
     import os
     import shutil
+    import subprocess
+    import sys
 
     from .models import MODELS_DIR
 
@@ -107,12 +118,19 @@ def export_onnx(variant: str) -> "Path":
     target = rf_dir / f"rfdetr-{variant}.onnx"
     if target.exists():
         return target
+    if not in_process:
+        print(f"Exporting the RF-DETR {variant} detector to ONNX (one time)...", flush=True)
+        flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform.startswith("win") else {}
+        run = subprocess.run([sys.executable, "-c", f"from instanthmr.detector import export_onnx; export_onnx({variant!r}, True)"],
+                             env=_child_env(), capture_output=True, text=True, timeout=900, **flags)
+        if run.returncode != 0 or not target.exists():
+            raise RuntimeError(f"exporting the {variant} detector failed: {(run.stderr or run.stdout).strip()[-500:]}")
+        return target
     rf_dir.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault("RF_HOME", str(rf_dir))
     import rfdetr
 
     logging.getLogger("rf-detr").setLevel(logging.ERROR)
-    print(f"Exporting the RF-DETR {variant} detector to ONNX (one time)...", flush=True)
     tmp = rf_dir / f"export-{variant}"
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -138,7 +156,6 @@ for seed in range(3):
 def gpu_probe_ok(path, device: str, device_id: int) -> bool:
     """Runs the detector once in a child process and caches the verdict: a GPU hang there can't take down the app's device."""
     import json
-    import os
     import subprocess
     import sys
 
@@ -149,7 +166,7 @@ def gpu_probe_ok(path, device: str, device_id: int) -> bool:
     except (OSError, ValueError):
         verdicts = {}
     if key not in verdicts:
-        env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
+        env = _child_env()
         flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform.startswith("win") else {}
         try:
             run = subprocess.run([sys.executable, "-c", _PROBE, str(path), device, str(device_id)],
@@ -226,9 +243,10 @@ def make_detector(variant: str = "medium", confidence: float = 0.5, max_persons:
     """PyTorch on an NVIDIA GPU it has kernels for, ONNX Runtime on the selected device otherwise."""
     import importlib.util
 
+    from .inference import pre_turing_nvidia
     from .models import MODELS_DIR
 
-    if device in ("cuda", "tensorrt"):
+    if device in ("cuda", "tensorrt") and not pre_turing_nvidia():   # torch's cu128 build can't drive older GPUs, and importing it would clash with the CUDA libraries onnxruntime loaded for them
         import torch
 
         if _torch_device(torch, device_id) != "cpu" and not torch.version.hip:
