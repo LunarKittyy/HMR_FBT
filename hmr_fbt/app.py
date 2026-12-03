@@ -364,7 +364,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         "camera", "focal", "pose_filter", "pose_filter_strength", "vrc_deadzone_px",
         "mirror", "ovl_hide_camera", "ovl_skeleton", "ovl_filtered_skeleton", "ovl_3d_skeleton", "ovl_boxes", "ovl_timings",
         "vrc_osc_enabled", "vrc_pitch", "vrc_roll", "vrc_yaw", "vrc_scale", "vrc_leg_scale",
-        "vrc_knee_straighten", "vrc_off_x", "vrc_off_y", "vrc_off_z", "vrc_real_height",
+        "vrc_knee_straighten", "vrc_off_x", "vrc_off_y", "vrc_off_z", "vrc_real_height", "calib_forgiving",
         "vrc_head", "vrc_head_rot", "vrc_hips", "vrc_feet", "vrc_foot_rot",
         "vrc_knees", "vrc_chest", "vrc_elbows",
         "vrc_low_latency", "vrc_cam_drain", "vrc_high_prio", "vrc_target_fps", "vrc_lead_ms", "vrc_accel_strength",
@@ -503,8 +503,10 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         from .calibration import CalibrationCapture, detect_touch_toes, detect_tpose
 
         self._calib_mode = mode
-        self._calib_capture = (CalibrationCapture(detect_touch_toes, "Leg scale") if mode == "toes"
-                               else CalibrationCapture(detect_tpose, "T-pose"))
+        # Forgiving: for noisy tracking (dim light, a weak camera), allow more movement and longer glitches, and capture longer
+        tolerance = dict(max_drift_m=0.15, grace_s=1.0, smoothing=0.15, capture_s=2.0) if self.calib_forgiving.get() else {}
+        self._calib_capture = (CalibrationCapture(detect_touch_toes, "Leg scale", **tolerance) if mode == "toes"
+                               else CalibrationCapture(detect_tpose, "T-pose", **tolerance))
         if mode == "toes":
             self._calib_say("Leg scale: touch your feet with your hands (bending your knees is fine), then hold still")
         else:

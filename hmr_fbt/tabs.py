@@ -522,6 +522,13 @@ class TabsMixin:
             tip="Controls how strongly acceleration contributes to prediction lead, helping trackers follow speeding up and slowing down sooner.",
         )
 
+        f.section("Calibration")
+        self.calib_forgiving = tk.BooleanVar(value=False)
+        f.check(
+            "Forgiving calibration", self.calib_forgiving,
+            tip="Turn on if calibration keeps restarting in dim light or with a weak camera. Allows more movement while holding the pose and captures for longer.",
+        )
+
         f.section("Diagnostics")
         self.vrc_log_trackers = tk.BooleanVar(value=False)
         f.check(
