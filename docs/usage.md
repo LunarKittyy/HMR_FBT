@@ -153,6 +153,7 @@ Fine-tunes one tracker at a time. Click a node on the small body diagram (Head, 
 | Target FPS (0 = uncapped) | 45 | Caps the tracking loop, 0 to 60 in steps of 5. Keeps GPU load steady and leaves room for VRChat. |
 | Velocity + accel prediction lead | 0 ms | 0 to 40 ms. Extrapolates tracker positions forward using velocity and acceleration to offset latency. 0 turns prediction off. |
 | Acceleration prediction strength | 0.0 | 0 to 2. How much acceleration contributes to the prediction lead. |
+| Log sent tracker positions | off | Prints the tracker positions sent to VRChat to the Console once a second, with each tracker's height relative to the hips. Not saved; start the app with `--log-trackers` to turn it on from the start. |
 
 ## Console tab
 

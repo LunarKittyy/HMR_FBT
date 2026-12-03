@@ -58,6 +58,7 @@ Messages appear in the status bar and in the camera feed area. See the Console t
 | One tracker offset from the body | That tracker's position or rotation. | Select it in the **Offsets** tab and adjust the sliders. **Reset Selected** undoes it. |
 | Legs bend when you stand straight | Knee estimate. | Raise **Straight-leg assist**. |
 | Feet too far from or too close to the hips | Leg proportions. | Run the touch toes calibration, or set **Leg scale**. |
+| Trackers bunched together in VRChat while the 3D view looks right | The positions sent differ from what VRChat shows. | Turn on **Log sent tracker positions** (Advanced tab) and check the Console: standing, feet should be about 0.8 to 1 m below the hips (dy). If they are, the cause is on the VRChat side, so recalibrate there. |
 
 ## Jitter and latency
 

@@ -67,6 +67,8 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         self._rt = SimpleNamespace()
 
         self._build_ui()
+        if "--log-trackers" in sys.argv[1:]:
+            self.vrc_log_trackers.set(True)
         self._refresh_realtime()
         self._default_settings = self._snapshot_settings()
         self._load_settings()
@@ -359,7 +361,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         **dict.fromkeys((
             "mirror", "ovl_skeleton", "ovl_filtered_skeleton", "ovl_boxes", "ovl_timings", "vrc_osc_enabled",
             "vrc_head", "vrc_head_rot", "vrc_hips", "vrc_feet", "vrc_foot_rot", "vrc_knees", "vrc_chest",
-            "vrc_elbows", "vrc_low_latency", "vrc_cam_drain",
+            "vrc_elbows", "vrc_low_latency", "vrc_cam_drain", "vrc_log_trackers",
         ), bool),
         **dict.fromkeys((
             "pose_filter_strength", "vrc_pitch", "vrc_roll", "vrc_yaw", "vrc_scale", "vrc_leg_scale",
@@ -863,6 +865,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
                                     offsets={k: tuple(v) for k, v in self._vrc_offsets.items()},
                                     deadzone_px=rt.vrc_deadzone_px,
                                     focal_px=float(getattr(person, "focal_length", 1081.37)),
+                                    log=rt.vrc_log_trackers,
                                 )
                                 self._osc_error = None
                             except Exception as e:

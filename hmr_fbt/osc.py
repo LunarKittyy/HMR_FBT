@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import time
 
 import numpy as np
 from instanthmr import JOINT_NAMES
@@ -226,6 +227,7 @@ class VRChatOSCStreamer:
         self._prev_ts: float | None = None
         self._dz_pos: dict[str, np.ndarray] = {}
         self._dz_rot: dict[str, np.ndarray] = {}
+        self._last_log = 0.0
 
     def _deadzone_pos(self, key: str, pos: list[float], dz_m: float) -> list[float]:
         p = np.asarray(pos, np.float32)
@@ -307,6 +309,7 @@ class VRChatOSCStreamer:
         offsets: dict[str, tuple[float, float, float, float, float, float]] | None = None,
         deadzone_px: float = 0.0,
         focal_px: float = 1081.37,
+        log: bool = False,
     ) -> None:
         if lead_ms > 0.0 and timestamp is not None:
             trackers = self._predict(trackers, timestamp, lead_ms, accel_strength=accel_strength)
@@ -318,6 +321,13 @@ class VRChatOSCStreamer:
         else:
             dz_m = dz_deg = 0.0
 
+        sent: dict[str, list[float]] = {}
+
+        def _out(address, values):
+            self.client.send_message(address, values)
+            if log and address.endswith("/position"):
+                sent[_TRACKER_NAMES[address.split("/")[3]]] = values
+
         def _pos(key):
             return self._deadzone_pos(key, _apply_pos_off(trackers[key], off.get(key)), dz_m)
 
@@ -325,30 +335,47 @@ class VRChatOSCStreamer:
             return self._deadzone_rot(key, _apply_rot_off(eul, off.get(key)), dz_deg)
 
         if head:
-            self.client.send_message("/tracking/trackers/head/position", _pos("head"))
+            _out("/tracking/trackers/head/position", _pos("head"))
             if head_rot:
                 cr = trackers["chest_right"]
                 head_yaw = math.degrees(math.atan2(-float(cr[2]), float(cr[0]))) if (abs(float(cr[0])) + abs(float(cr[2]))) > 1e-5 else 0.0
-                self.client.send_message("/tracking/trackers/head/rotation", _rot("head", [0.0, head_yaw, 0.0]))
+                _out("/tracking/trackers/head/rotation", _rot("head", [0.0, head_yaw, 0.0]))
         if hips:
-            self.client.send_message("/tracking/trackers/1/position", _pos("hips"))
-            self.client.send_message("/tracking/trackers/1/rotation", _rot("hips", _basis_to_euler_deg(trackers["hips_right"], trackers["hips_up"])))
+            _out("/tracking/trackers/1/position", _pos("hips"))
+            _out("/tracking/trackers/1/rotation", _rot("hips", _basis_to_euler_deg(trackers["hips_right"], trackers["hips_up"])))
         if feet:
-            self.client.send_message("/tracking/trackers/2/position", _pos("left_foot"))
-            self.client.send_message("/tracking/trackers/3/position", _pos("right_foot"))
+            _out("/tracking/trackers/2/position", _pos("left_foot"))
+            _out("/tracking/trackers/3/position", _pos("right_foot"))
             if foot_rot:
-                self.client.send_message("/tracking/trackers/2/rotation", _rot("left_foot", _foot_to_euler_deg(trackers["left_foot_dir"], trackers["left_foot_right"])))
-                self.client.send_message("/tracking/trackers/3/rotation", _rot("right_foot", _foot_to_euler_deg(trackers["right_foot_dir"], trackers["right_foot_right"])))
+                _out("/tracking/trackers/2/rotation", _rot("left_foot", _foot_to_euler_deg(trackers["left_foot_dir"], trackers["left_foot_right"])))
+                _out("/tracking/trackers/3/rotation", _rot("right_foot", _foot_to_euler_deg(trackers["right_foot_dir"], trackers["right_foot_right"])))
         if knees:
-            self.client.send_message("/tracking/trackers/4/position", _pos("left_knee"))
-            self.client.send_message("/tracking/trackers/4/rotation", _rot("left_knee", _basis_to_euler_deg(trackers["left_knee_right"], trackers["left_knee_up"])))
-            self.client.send_message("/tracking/trackers/5/position", _pos("right_knee"))
-            self.client.send_message("/tracking/trackers/5/rotation", _rot("right_knee", _basis_to_euler_deg(trackers["right_knee_right"], trackers["right_knee_up"])))
+            _out("/tracking/trackers/4/position", _pos("left_knee"))
+            _out("/tracking/trackers/4/rotation", _rot("left_knee", _basis_to_euler_deg(trackers["left_knee_right"], trackers["left_knee_up"])))
+            _out("/tracking/trackers/5/position", _pos("right_knee"))
+            _out("/tracking/trackers/5/rotation", _rot("right_knee", _basis_to_euler_deg(trackers["right_knee_right"], trackers["right_knee_up"])))
         if chest:
-            self.client.send_message("/tracking/trackers/6/position", _pos("chest"))
-            self.client.send_message("/tracking/trackers/6/rotation", _rot("chest", _basis_to_euler_deg(trackers["chest_right"], trackers["chest_up"])))
+            _out("/tracking/trackers/6/position", _pos("chest"))
+            _out("/tracking/trackers/6/rotation", _rot("chest", _basis_to_euler_deg(trackers["chest_right"], trackers["chest_up"])))
         if elbows:
-            self.client.send_message("/tracking/trackers/7/position", _pos("left_elbow"))
-            self.client.send_message("/tracking/trackers/7/rotation", _rot("left_elbow", _basis_to_euler_deg(trackers["left_elbow_right"], trackers["left_elbow_up"])))
-            self.client.send_message("/tracking/trackers/8/position", _pos("right_elbow"))
-            self.client.send_message("/tracking/trackers/8/rotation", _rot("right_elbow", _basis_to_euler_deg(trackers["right_elbow_right"], trackers["right_elbow_up"])))
+            _out("/tracking/trackers/7/position", _pos("left_elbow"))
+            _out("/tracking/trackers/7/rotation", _rot("left_elbow", _basis_to_euler_deg(trackers["left_elbow_right"], trackers["left_elbow_up"])))
+            _out("/tracking/trackers/8/position", _pos("right_elbow"))
+            _out("/tracking/trackers/8/rotation", _rot("right_elbow", _basis_to_euler_deg(trackers["right_elbow_right"], trackers["right_elbow_up"])))
+        if sent and time.monotonic() - self._last_log >= 1.0:
+            self._last_log = time.monotonic()
+            print(_format_log(sent), flush=True)
+
+
+_TRACKER_NAMES = {"head": "head", "1": "hips", "2": "left_foot", "3": "right_foot", "4": "left_knee",
+                  "5": "right_knee", "6": "chest", "7": "left_elbow", "8": "right_elbow"}
+
+
+def _format_log(sent: dict[str, list[float]]) -> str:
+    """One console block of the positions sent to VRChat, in Unity metres, with heights relative to the hips tracker."""
+    lines = ["Trackers sent (x, y, z in m; dy = height relative to hips):"]
+    hips_y = sent["hips"][1] if "hips" in sent else None
+    for name, (x, y, z) in sent.items():
+        dy = f"  dy {y - hips_y:+.2f}" if hips_y is not None and name != "hips" else ""
+        lines.append(f"  {name:<11} {x:+.2f} {y:+.2f} {z:+.2f}{dy}")
+    return "\n".join(lines)

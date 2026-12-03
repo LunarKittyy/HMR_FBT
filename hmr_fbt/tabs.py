@@ -514,3 +514,10 @@ class TabsMixin:
             "Acceleration prediction strength", self.vrc_accel_strength, 0.0, 2.0, 0.1, fmt="{:.1f}",
             tip="Controls how strongly acceleration contributes to prediction lead, helping trackers follow speeding up and slowing down sooner.",
         )
+
+        f.section("Diagnostics")
+        self.vrc_log_trackers = tk.BooleanVar(value=False)
+        f.check(
+            "Log sent tracker positions", self.vrc_log_trackers,
+            tip="Prints the tracker positions sent to VRChat to the Console once a second. Also on at startup with --log-trackers.",
+        )
