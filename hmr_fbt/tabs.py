@@ -314,7 +314,7 @@ class TabsMixin:
             "Head position", self.vrc_head,
             tip="Sends head position over OSC so VRChat can align camera-space tracking with your headset.",
         )
-        self.vrc_head_rot = tk.BooleanVar(value=False)
+        self.vrc_head_rot = tk.BooleanVar(value=True)
         f.check(
             "Head yaw alignment", self.vrc_head_rot,
             tip="Sends chest-derived head yaw to VRChat for automatic playspace orientation alignment.",
