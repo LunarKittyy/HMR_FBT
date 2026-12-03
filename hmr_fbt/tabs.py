@@ -172,6 +172,7 @@ class TabsMixin:
         f.entry(
             "Focal length (px, optional)", self.focal,
             tip="Camera focal length in pixels for more accurate depth estimation. Leave blank to auto-estimate from frame size.",
+            number=True,
         )
         self.pose_filter = tk.StringVar(value="adaptive-kalman")
         f.combo(
@@ -241,7 +242,8 @@ class TabsMixin:
         self.vrc_real_height = tk.StringVar(value="")
         f.entry(
             "Real height (m, optional)", self.vrc_real_height,
-            tip="Your real-world standing height in meters (e.g. 1.75). Used during calibration to automatically compute body scale.",
+            tip="Your real-world standing height in meters (e.g. 1.75 or 1,75). Used during calibration to automatically compute body scale.",
+            number=True,
         )
         f.button(
             "Calibrate Tilt, Scale & Depth (Stand Straight)",

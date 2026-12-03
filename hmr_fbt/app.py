@@ -21,7 +21,7 @@ from .ui import (
     init_fonts,
     ACCENT, AMBER, BG, BORDER, MARGIN, SP_MD, SP_SM, SP_LG, SP_XS, FONT_BODY, FONT_BODY_BOLD, FONT_CAPTION_BOLD, FONT_LARGE, FONT_LARGE_BOLD,
     FONT_MONO, FONT_TITLE, GREEN, GREEN_HOVER, INPUT_BG, MUTED, RED, RED_HOVER, SURFACE, TEXT, VIEWPORT_BG,
-    attach_tooltip,
+    attach_tooltip, install_input_focus_rules, parse_number,
 )
 from .viewport import ViewportMixin
 
@@ -65,6 +65,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         self._rt = SimpleNamespace()
 
         self._build_ui()
+        install_input_focus_rules(self)
         if "--log-trackers" in sys.argv[1:]:
             self.vrc_log_trackers.set(True)
         self._refresh_realtime()
@@ -382,7 +383,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
             "vrc_accel_strength",
         ), float),
         "camera": int, "vrc_target_fps": int, "pose_filter": str,
-        "vrc_real_height": lambda text: float(text) if text.strip() else None,
+        "vrc_real_height": lambda text: parse_number(text) if text.strip() else None,
     }
 
     def _snapshot_settings(self) -> dict:
@@ -435,7 +436,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         if not s:
             return None
         try:
-            return float(s)
+            return parse_number(s)
         except ValueError:
             raise ValueError("Focal length must be a number")
 

@@ -1,6 +1,6 @@
 # Usage
 
-The window has a sidebar with five tabs (Tracking, Calibrate, Offsets, Advanced, Console), a camera feed and a 3D skeleton view on the right, an action bar, and a status bar. Hover any control for its tooltip. Drag the divider between the sidebar and the views to resize the sidebar.
+The window has a sidebar with five tabs (Tracking, Calibrate, Offsets, Advanced, Console), a camera feed and a 3D skeleton view on the right, an action bar, and a status bar. Hover any control for its tooltip. Drag the divider between the sidebar and the views to resize the sidebar. Text and number fields take a value when you press Enter or click elsewhere, and then lose their cursor and selection.
 
 ## Calibrate first
 
@@ -99,7 +99,7 @@ Most controls take effect while tracking. Changing Pose model, Kinematic fit cro
 
 | Control | Effect |
 | :--- | :--- |
-| Real height (m, optional) | Your standing height, for example 1.75. Used by the stand calibration to set Body scale. |
+| Real height (m, optional) | Your standing height in metres, for example 1.75 (a comma, 1,75, works too). Used by the stand calibration to set Body scale. A border turns red when the text is not a number. |
 | Calibrate Tilt, Scale & Depth (Stand Straight) | Sets Camera pitch, Camera roll and Global offset Z, and Body scale if a height is entered. Needs a T-pose, see below. |
 | Calibrate Leg Scale (Touch Toes) | Sets Leg scale from a pose with hands on feet. |
 | Focal preset button | Fills the focal length field with 1081.37 px, the color camera value of a depth camera used as a webcam. |

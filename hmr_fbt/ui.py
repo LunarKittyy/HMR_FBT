@@ -59,6 +59,73 @@ def init_fonts(root: tk.Misc) -> None:
     _FONTS[:] = [tkfont.Font(root, name=n, family=f, size=sz, weight=w) for n, (f, sz, w) in specs.items()]
 
 
+def parse_number(text: str) -> float:
+    """A number typed by a person: surrounding spaces and a decimal comma are fine. Raises ValueError otherwise."""
+    return float(text.strip().replace(",", "."))
+
+
+_TEXT_INPUTS = {"Entry", "TEntry", "Spinbox", "TSpinbox"}
+
+
+def install_input_focus_rules(root: tk.Tk) -> None:
+    """Text fields let go of focus on Enter, Escape or a click elsewhere, so a committed value looks committed."""
+
+    def _is_input(w) -> bool:
+        return isinstance(w, tk.Misc) and w.winfo_class() in _TEXT_INPUTS
+
+    def _let_go(w) -> None:
+        commit = getattr(w, "_commit_number", None)
+        if commit is not None:
+            commit()
+        w.selection_clear()
+        root.focus_set()
+
+    def _release(e) -> None:
+        if _is_input(e.widget):
+            _let_go(e.widget)
+
+    def _click(e) -> None:
+        try:
+            focused = root.focus_get()
+        except (KeyError, tk.TclError):      # focus inside a ttk popdown has no tkinter widget
+            return
+        if _is_input(focused) and focused is not e.widget:
+            _let_go(focused)
+
+    def _focus_out(e) -> None:
+        if _is_input(e.widget):
+            e.widget.selection_clear()
+
+    root.bind_all("<Return>", _release, add="+")
+    root.bind_all("<KP_Enter>", _release, add="+")
+    root.bind_all("<Escape>", _release, add="+")
+    root.bind_all("<Button-1>", _click, add="+")
+    root.bind_all("<FocusOut>", _focus_out, add="+")
+
+
+def _bind_number_commit(widget: tk.Entry | ttk.Spinbox, optional: bool, on_bad=None) -> None:
+    """On focus out, rewrite a decimal comma as a period and report whether the text is a valid number."""
+
+    def _commit(_e=None) -> None:
+        text = widget.get()
+        fixed = text.strip().replace(",", ".")
+        if fixed != text:
+            widget.delete(0, "end")
+            widget.insert(0, fixed)
+        ok = optional and not fixed
+        if not ok:
+            try:
+                parse_number(fixed)
+                ok = True
+            except ValueError:
+                pass
+        if on_bad is not None:
+            on_bad(not ok)
+
+    widget._commit_number = _commit    # also called directly: FocusOut is not delivered while the window lacks OS focus
+    widget.bind("<FocusOut>", _commit, add="+")
+
+
 def make_check(parent: tk.Misc, text: str, var: tk.BooleanVar) -> tk.Checkbutton:
     """Themed checkbox used in every tab."""
     return tk.Checkbutton(
@@ -261,10 +328,12 @@ class TabForm:
             style="App.TSpinbox", font=FONT_BODY,
         )
         sp.grid(row=self.row, column=0, sticky="ew", padx=PAD, pady=(0, SP_XS))
+        _bind_number_commit(sp, optional=False)
         self.row += 1
         attach_tooltip((lbl, sp), tip)
 
-    def entry(self, label: str, var: tk.StringVar, tip: str | None = None) -> None:
+    def entry(self, label: str, var: tk.StringVar, tip: str | None = None, number: bool = False) -> None:
+        """A text field; with number, an optional number that turns its border red when it is not one."""
         lbl = tk.Label(
             self.parent, text=label, bg=SURFACE, fg=TEXT,
             font=FONT_BODY, anchor="w",
@@ -276,6 +345,8 @@ class TabForm:
             font=FONT_BODY, relief="flat", highlightbackground=BORDER, highlightcolor=ACCENT, highlightthickness=1,
         )
         ent.grid(row=self.row, column=0, sticky="ew", padx=PAD, pady=(0, SP_XS), ipady=SP_XS)
+        if number:
+            _bind_number_commit(ent, optional=True, on_bad=lambda bad: ent.configure(highlightbackground=RED if bad else BORDER))
         self.row += 1
         attach_tooltip((lbl, ent), tip)
 
