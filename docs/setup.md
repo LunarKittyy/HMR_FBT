@@ -23,7 +23,7 @@ All paths are relative to the folder that contains `HMR_FBT.exe`.
 | `.tools/` | `uv.exe`, only if uv was not found on `PATH`. |
 | `.dml_ort/` | `onnxruntime-directml` package, loaded when the DirectML backend is chosen. |
 | `models/` | Downloaded weights and caches: `rfdetr/` (detector weights, their ONNX exports and `gpu_probe.json`), `hf_cache/`, `torch/`, `trt_cache/` for TensorRT engines and `migraphx_cache/` for MIGraphX. |
-| `hmr_fbt_settings.json` | Saved settings, written by **Save Settings**. |
+| `hmr_fbt_settings.json` | Saved settings, written automatically after each change and by **Save Settings**. |
 
 TensorRT engines are built per pose model in `models/trt_cache/`. Switching Pose model or Kinematic fit crops to a combination not seen before triggers a new build.
 

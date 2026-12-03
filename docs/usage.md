@@ -26,7 +26,7 @@ Yaw is not calibrated. Set **Camera yaw** by hand.
 3. Bend down and touch your feet with your hands. Bent knees are fine. The calibration compares your hands with where the model puts your feet. Only the contact matters. Once both hands are below your knees, hold still for the same 2 second countdown. Moving restarts it. Bending down fast or slowly gives the same result. Only the held position is captured.
 4. The app sets **Leg scale** (limits 0.7 to 1.4) and the banner shows the value.
 
-Click **Save Settings** afterward to keep the results.
+The results are saved as soon as they are set.
 
 ## Every control
 
@@ -39,7 +39,7 @@ The rest of this page is reference. Skip it until you need a specific setting.
 | State badge | `IDLE`, `LOADING`, `LIVE` or `ERROR`. |
 | Stats text | Frame rate, detector time, InstantHMR time and the number of people found. |
 | Start Tracking / Stop | One button. Green **Start Tracking** starts the camera, the pose pipeline and OSC output and shows **Cancel** while it starts (click it to abort). Red **Stop** then stops tracking and releases the camera. |
-| Save Settings | Writes all settings, calibration values and per-tracker offsets to `hmr_fbt_settings.json`. Settings load from that file on the next start. |
+| Save Settings | Writes all settings, calibration values and per-tracker offsets to `hmr_fbt_settings.json` right away. The app also saves them half a second after any change and when it closes. Settings load from that file on the next start. |
 | Reset Defaults | Restores every setting and offset to its default and deletes `hmr_fbt_settings.json`. |
 | Status bar | Current step or error message. |
 
@@ -144,7 +144,7 @@ Fine-tunes one tracker at a time. Click a node on the small body diagram (Head, 
 | Yaw | -180 to 180 deg | Rotation offset. |
 | Roll | -45 to 45 deg | Rotation offset. |
 
-**Reset Selected** zeroes the selected tracker's offsets. **Reset All** zeroes all of them. Offsets are saved with Save Settings.
+**Reset Selected** zeroes the selected tracker's offsets. **Reset All** zeroes all of them. Offsets are saved like every other setting.
 
 ## Advanced tab
 
