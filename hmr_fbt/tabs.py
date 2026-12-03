@@ -600,6 +600,11 @@ class TabsMixin:
             "Steady camera distance", self.vrc_depth_smooth,
             tip="Smooths only how far you are from the camera, the shakiest part of the pose model's output. Walking toward or away from the camera follows about one frame later.",
         )
+        self.vrc_foot_lock = tk.BooleanVar(value=True)
+        f.check(
+            "Lock planted feet", self.vrc_foot_lock,
+            tip="Holds a foot completely still while it stands on the ground and lets go as soon as it moves.",
+        )
 
         f.section("Calibration")
         self.calib_forgiving = tk.BooleanVar(value=False)
