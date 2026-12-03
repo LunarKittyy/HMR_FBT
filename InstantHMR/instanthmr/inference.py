@@ -229,6 +229,9 @@ class InstantHMR:
             self.body.run_with_iobinding(self._body_binding)
             outs = self._body_binding.get_outputs()
             return outs[0].numpy(), outs[1].numpy()
+        if self._body_binding is not None and len(mhr_params) > 1:      # the CUDA graph was captured at batch 1
+            runs = [self._run_body(mhr_params[i:i + 1], shape_params[i:i + 1]) for i in range(len(mhr_params))]
+            return np.concatenate([r[0] for r in runs]), np.concatenate([r[1] for r in runs])
         return self.body.run(["joints_3d", "vertices"], {"mhr_params": mhr_params, "shape_params": shape_params})
 
     def _bind_cuda_graph(self, ort) -> None:
