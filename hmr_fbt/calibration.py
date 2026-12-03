@@ -78,7 +78,7 @@ def detect_tpose(
 
 def calibrate_from_joints(joints_seq: list[np.ndarray], real_height_m: float | None = None) -> tuple[float, float, float, float | None]:
     """Estimate (pitch_deg, roll_deg, depth_offset, scale) from standing/T-pose joints_3d_cam frames."""
-    j = np.mean(np.stack([np.asarray(x, np.float32) for x in joints_seq], axis=0), axis=0)
+    j = np.median(np.stack([np.asarray(x, np.float32) for x in joints_seq], axis=0), axis=0)
     u = -j  # Unity coords before pitch/roll
 
     hip_r = u[JOINT_IDX["right_hip"]] - u[JOINT_IDX["left_hip"]]
@@ -117,8 +117,8 @@ def calibrate_from_joints(joints_seq: list[np.ndarray], real_height_m: float | N
 
 
 def calibrate_touch_toes(joints_seq: list[np.ndarray], pitch_deg: float = 0.0, roll_deg: float = 0.0) -> float:
-    """Estimate leg_scale from frames where hands touch feet/toes."""
-    j = np.mean(np.stack([np.asarray(x, np.float32) for x in joints_seq], axis=0), axis=0)
+    """Estimate leg_scale from frames where hands touch feet/toes; the knees may bend, only the contact matters."""
+    j = np.median(np.stack([np.asarray(x, np.float32) for x in joints_seq], axis=0), axis=0)
     rot = rot_pitch_roll(pitch_deg, roll_deg)
     u = -j @ rot.T
     pelvis = 0.5 * (u[JOINT_IDX["left_hip"]] + u[JOINT_IDX["right_hip"]])
@@ -132,3 +132,85 @@ def calibrate_touch_toes(joints_seq: list[np.ndarray], pitch_deg: float = 0.0, r
         return 1.0
     return max(0.7, min(1.4, round(d_hand / d_foot, 2)))
 
+
+
+def detect_touch_toes(
+    joints_3d_cam: np.ndarray,
+    prev_joints: np.ndarray | None = None,
+    max_motion_m: float = 0.04,
+) -> tuple[bool, str]:
+    """Check if a 3D skeleton (70, 3) in OpenCV camera coords holds both wrists below the knees, steady."""
+    j = np.asarray(joints_3d_cam, np.float32)
+    if j.shape[0] < NUM_JOINTS:
+        return False, "Incomplete skeleton"
+    knees_y = 0.5 * float(j[JOINT_IDX["left_knee"], 1] + j[JOINT_IDX["right_knee"], 1])
+    # OpenCV +Y points down, so a larger y is lower
+    if min(float(j[JOINT_IDX["left_wrist"], 1]), float(j[JOINT_IDX["right_wrist"], 1])) < knees_y:
+        return False, "Bend down and touch your feet with both hands"
+    if prev_joints is not None:
+        prev = np.asarray(prev_joints, np.float32)
+        core = [JOINT_IDX[n] for n in ("left_wrist", "right_wrist", "left_hip", "right_hip", "left_ankle", "right_ankle")]
+        if float(np.mean(np.linalg.norm(j[core] - prev[core], axis=-1))) > max_motion_m:
+            return False, "Hold still with your hands on your feet..."
+    return True, "Hands on feet detected"
+
+
+_STEADY_JOINTS = [JOINT_IDX[n] for n in (
+    "left_shoulder", "right_shoulder", "left_hip", "right_hip", "left_knee", "right_knee",
+    "left_ankle", "right_ankle", "left_wrist", "right_wrist",
+)]
+
+
+class CalibrationCapture:
+    """Waits for a pose held steady for hold_s, then captures capture_s of frames.
+
+    Model jitter is tolerated: movement is measured on a smoothed pose, and a lost pose or movement past max_drift_m
+    restarts the hold only once it lasts longer than grace_s.
+    """
+
+    def __init__(self, detect, label: str, hold_s: float = 1.0, capture_s: float = 1.0,
+                 max_drift_m: float = 0.08, grace_s: float = 0.4, smoothing: float = 0.25):
+        self.detect, self.label = detect, label
+        self.hold_s, self.capture_s, self.max_drift_m, self.grace_s, self.smoothing = hold_s, capture_s, max_drift_m, grace_s, smoothing
+        self._smooth: np.ndarray | None = None
+        self._anchor: np.ndarray | None = None
+        self._since = 0.0
+        self._bad_since: float | None = None
+        self.frames: list[np.ndarray] = []
+
+    def _restart(self, t: float, reason: str) -> None:
+        if self._anchor is not None:
+            print(f"Calibration hold restarted: {reason}", flush=True)
+        self._anchor, self.frames, self._bad_since = None, [], None
+        self._since = t
+
+    def update(self, joints_3d_cam: np.ndarray, t: float) -> tuple[str, str]:
+        """Feed one frame at time t (seconds). Returns (state, message); state is waiting, holding, capturing or done."""
+        j = np.asarray(joints_3d_cam, np.float32)
+        self._smooth = j.copy() if self._smooth is None else self._smooth + (j - self._smooth) * self.smoothing
+        ok, hint = self.detect(j)
+        drift = 0.0
+        if self._anchor is not None:
+            drift = float(np.mean(np.linalg.norm(self._smooth[_STEADY_JOINTS] - self._anchor[_STEADY_JOINTS], axis=-1)))
+        bad = (not ok) or drift > self.max_drift_m
+        if bad:
+            if self._bad_since is None:
+                self._bad_since = t
+            if self._anchor is None or t - self._bad_since > self.grace_s:
+                if self._anchor is not None:
+                    self._restart(t, f"pose lost ({hint})" if not ok else f"moved {drift * 100:.0f} cm")
+                if not ok:
+                    return "waiting", f"{self.label}: {hint}"
+                self._anchor, self._since, self._bad_since = self._smooth.copy(), t, None
+                return "holding", f"{self.label}: hold still..."
+        else:
+            self._bad_since = None
+        if self._anchor is None:
+            self._anchor, self._since = self._smooth.copy(), t
+        held = t - self._since
+        left = self.hold_s + self.capture_s - held
+        if held >= self.hold_s and not bad:
+            self.frames.append(j.copy())
+        if left > 0 or len(self.frames) < 5:
+            return ("capturing" if held >= self.hold_s else "holding"), f"{self.label}: hold still... {max(left, 0.0):.1f} s"
+        return "done", f"{self.label}: captured"

@@ -241,12 +241,12 @@ class TabsMixin:
         f.button(
             "Calibrate Tilt, Scale & Depth (Stand Straight)",
             lambda: self._start_calibration("stand"), fg="#ffffff", bg=ACCENT,
-            tip="Stand straight facing the camera for 15 frames to automatically level camera pitch/roll, depth offset, and body scale.",
+            tip="Hold a T-pose facing the camera for about 2 seconds to automatically level camera pitch/roll, depth offset, and body scale.",
         )
         f.button(
             "Calibrate Leg Scale (Touch Toes)",
             lambda: self._start_calibration("toes"),
-            tip="Bend down and touch your hands to your feet for 15 frames to match your leg length to your avatar.",
+            tip="Bend down and touch your feet with your hands; bending your knees is fine. Capture starts once your hands are below your knees and you hold still.",
         )
         f.button(
             "Use Kinect v2 1080p Focal (1081.4 px)",

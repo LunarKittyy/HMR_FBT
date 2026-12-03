@@ -43,11 +43,9 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         self._fps_ts: list[float] = []
         self._stats = {"det_ms": 0.0, "hmr_ms": 0.0, "persons": 0, "fps": 0.0}
         self._last_3d_result = None
-        self._calib_frames: list[np.ndarray] = []
-        self._calib_waiting_tpose = False
-        self._calib_prev_joints: np.ndarray | None = None
-        self._calibrating = False
+        self._calib_capture = None        # a CalibrationCapture while a calibration runs, read by the worker thread
         self._calib_mode = "stand"
+        self._calib_last_msg = None
         self._osc_streamer = None
         self._cached_hmr = None
         self._cached_hmr_key = None
@@ -248,6 +246,21 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
 
         sash.bind("<ButtonPress-1>", _sash_start)
         sash.bind("<ButtonRelease-1>", _sash_end)
+
+        # Calibration banner: shown above the camera preview only while calibrating, large enough to read from across the room
+        self._calib_banner = tk.Frame(right, bg=ACCENT)
+        self._calib_banner_text = tk.Label(
+            self._calib_banner, bg=ACCENT, fg="#ffffff", font=FONT_TITLE, anchor="w", justify="left",
+        )
+        self._calib_banner_text.pack(side="left", fill="x", expand=True, padx=SP_LG, pady=SP_MD)
+        self._calib_banner_cancel = tk.Button(
+            self._calib_banner, text="Cancel", command=self._cancel_calibration, bg=SURFACE, fg=TEXT,
+            activebackground=INPUT_BG, activeforeground=TEXT, font=FONT_BODY_BOLD, relief="flat",
+            padx=SP_LG, pady=SP_SM, cursor="hand2", highlightthickness=0,
+        )
+        self._calib_banner_cancel.pack(side="right", padx=SP_LG)
+        self._calib_banner_text.bind("<Configure>", lambda e: self._calib_banner_text.configure(wraplength=max(200, e.width - SP_LG)))
+        self._calib_banner_hide_id = None
 
         # Right viewports
         preview_card = tk.Frame(right, bg=VIEWPORT_BG)
@@ -483,19 +496,43 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
 
     def _start_calibration(self, mode: str = "stand") -> None:
         if self.process is None:
-            self.status.set("Start tracking first, then calibrate")
+            self._calib_say("Start tracking first, then calibrate", "error")
             return
-        self._calib_frames = []
-        self._calib_prev_joints = None
+        from .calibration import CalibrationCapture, detect_touch_toes, detect_tpose
+
         self._calib_mode = mode
+        self._calib_capture = (CalibrationCapture(detect_touch_toes, "Leg scale") if mode == "toes"
+                               else CalibrationCapture(detect_tpose, "T-pose"))
         if mode == "toes":
-            self._calib_waiting_tpose = False
-            self._calibrating = True
-            self.status.set("Calibrating leg scale: touch hands to feet for 15 frames...")
+            self._calib_say("Leg scale: touch your feet with your hands (bending your knees is fine), then hold still")
         else:
-            self._calib_waiting_tpose = True
-            self._calibrating = False
-            self.status.set("Waiting for T-pose... Stand in view and hold both arms out")
+            self._calib_say("Stand facing the camera and hold a T-pose (arms straight out to the sides)")
+
+    def _cancel_calibration(self) -> None:
+        self._calib_capture = None
+        self._calib_say("Calibration cancelled", "error")
+
+    def _calib_say(self, text: str, kind: str = "active") -> None:
+        """Show a calibration prompt in the banner and the status bar. kind: active (waiting or capturing), done or error."""
+        self.status.set(text)
+        color = {"active": ACCENT, "done": GREEN, "error": AMBER}[kind]
+        self._calib_banner.configure(bg=color)
+        self._calib_banner_text.configure(text=text, bg=color)
+        if kind == "active":
+            self._calib_banner_cancel.pack(side="right", padx=SP_LG)
+        else:
+            self._calib_banner_cancel.pack_forget()
+        if not self._calib_banner.winfo_ismapped():
+            self._calib_banner.pack(side="top", fill="x", pady=(0, SP_SM), before=self._preview_card)
+        if self._calib_banner_hide_id is not None:
+            self.after_cancel(self._calib_banner_hide_id)
+            self._calib_banner_hide_id = None
+        if kind != "active":
+            self._calib_banner_hide_id = self.after(6000, self._hide_calib_banner)
+
+    def _hide_calib_banner(self) -> None:
+        self._calib_banner_hide_id = None
+        self._calib_banner.pack_forget()
 
     def _schedule_model_reload(self) -> None:
         if self.process is None or self._starting:
@@ -714,7 +751,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
 
     # ---------------- Capture Loop ----------------
     def _run(self, pipeline) -> None:
-        from .calibration import calibrate_from_joints, calibrate_touch_toes, detect_tpose
+        from .calibration import calibrate_from_joints, calibrate_touch_toes
         from .osc import VRChatOSCStreamer, extract_trackers
         from instanthmr.smoothing import TemporalSmoother
 
@@ -791,31 +828,23 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
                         person = result.persons[0]
                         raw_j = person.joints_3d_cam
 
-                        if self._calib_waiting_tpose:
-                            ok_tp, hint = detect_tpose(raw_j, self._calib_prev_joints)
-                            self._calib_prev_joints = raw_j.copy()
-                            if ok_tp:
-                                self._calib_waiting_tpose = False
-                                self._calibrating = True
-                                self._calib_frames = []
-                                self.after(0, lambda: self.status.set("T-pose detected! Hold still (0/15)..."))
-                            elif frame_i % 8 == 0:
-                                self.after(0, lambda h=hint: self.status.set(f"Waiting for T-pose: {h}"))
-                        elif self._calibrating:
-                            self._calib_frames.append(raw_j.copy())
-                            if self._calib_mode == "stand" and len(self._calib_frames) % 3 == 0:
-                                n_f = len(self._calib_frames)
-                                self.after(0, lambda n=n_f: self.status.set(f"Calibrating T-pose ({n}/15)..."))
-                            if len(self._calib_frames) >= 15:
-                                frames = list(self._calib_frames)
+                        capture = self._calib_capture
+                        if capture is not None:
+                            state, msg = capture.update(raw_j, time.perf_counter())
+                            if state != "done":
+                                if msg != self._calib_last_msg:
+                                    self._calib_last_msg = msg
+                                    self.after(0, lambda m=msg: self._calib_say(m))
+                            elif self._calib_capture is capture:     # not cancelled meanwhile
+                                frames = capture.frames
                                 mode = self._calib_mode
-                                self._calibrating = False
-                                self._calib_frames = []
+                                self._calib_capture = None
+                                self._calib_last_msg = None
                                 if mode == "toes":
                                     ls = calibrate_touch_toes(frames, rt.vrc_pitch, rt.vrc_roll)
                                     self.after(0, lambda val=ls: (
                                         self.vrc_leg_scale.set(val),
-                                        self.status.set(f"Calibrated leg scale: {val}"),
+                                        self._calib_say(f"Done: leg scale {val}. You can stand up.", "done"),
                                     ))
                                 else:
                                     pitch_d, roll_d, depth_d, sc = calibrate_from_joints(frames, real_height_m=rt.vrc_real_height)
@@ -826,9 +855,10 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
                                         self.vrc_off_z.set(d)
                                         if s is not None:
                                             self.vrc_scale.set(s)
-                                        self.status.set(
-                                            f"Calibrated: pitch {p} deg, roll {r} deg, Z {d} m"
-                                            + (f", scale {s}" if s else "")
+                                        self._calib_say(
+                                            f"Done: pitch {p} deg, roll {r} deg, Z {d} m"
+                                            + (f", scale {s}" if s else ""),
+                                            "done",
                                         )
 
                                     self.after(0, _apply_cal)
@@ -920,6 +950,8 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         self._last_3d_result = None
 
     def _stopped(self) -> None:
+        if self._calib_capture is not None:
+            self._cancel_calibration()
         self.process = None
         self._starting = False
         if self.stop_event.is_set():

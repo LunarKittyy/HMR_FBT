@@ -43,7 +43,7 @@ Messages appear in the status bar and in the camera feed area. See the Console t
 | :--- | :--- | :--- |
 | "Start tracking first, then calibrate" | A calibration button was clicked while tracking is stopped. | Click **Start Tracking** first. |
 | Status stays on "Waiting for T-pose: ..." | The pose does not meet the T-pose checks. | Follow the hint in the status bar. Stand upright, keep legs straight, arms straight out at shoulder height, and have your whole body in view. |
-| Status flips to "Hold still in T-pose..." | The body moved more than the allowed amount between frames. | Hold still until the frame counter completes. |
+| The calibration countdown keeps restarting | The body moved more than about 8 cm since the hold began, or the pose was lost, for longer than 0.4 s. The Console prints the reason for each restart. | Hold still until the countdown completes. For touch toes, keep both hands below your knees. |
 | Leg scale looks wrong | Leg scale uses the current pitch and roll. | Run the stand calibration first, then the touch toes calibration. |
 
 ## Trackers

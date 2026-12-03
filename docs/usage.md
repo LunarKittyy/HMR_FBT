@@ -6,23 +6,25 @@ The window has a sidebar with five tabs (Tracking, Calibrate, Offsets, Advanced,
 
 Start tracking first. Pressing a calibration button while stopped shows "Start tracking first, then calibrate".
 
+While a calibration runs, a large banner above the camera feed shows what to do next, readable from where you stand. Its **Cancel** button stops the calibration. The banner turns green with the result when it finishes and hides after a few seconds.
+
 ### Pitch, roll, scale and depth
 
 1. Set the camera so your full body is in view, with your feet visible.
 2. Optionally enter **Real height (m)** in the **Calibrate** tab.
-3. Click **Calibrate Tilt, Scale & Depth (Stand Straight)**. The status bar shows "Waiting for T-pose...".
-4. Stand upright facing the camera with straight legs, and hold both arms straight out to the sides at shoulder height. The status bar names what is missing, for example "Raise arms horizontal (T-pose)" or "Straighten elbows".
-5. When the status reads "T-pose detected! Hold still (0/15)...", hold still. Moving too much shows "Hold still in T-pose...".
-6. After 15 frames the app sets Camera pitch, Camera roll and Global offset Z (limits: pitch and roll within 45 deg, offset within 2 m). If you entered a height, it also sets Body scale (limits 0.5 to 1.5). The status bar shows the values.
+3. Click **Calibrate Tilt, Scale & Depth (Stand Straight)**. The banner shows the T-pose instructions.
+4. Stand upright facing the camera with straight legs, and hold both arms straight out to the sides at shoulder height. The banner names what is missing, for example "Raise arms horizontal (T-pose)" or "Straighten elbows".
+5. When the banner reads "T-pose: hold still...", hold still. A countdown of about 2 seconds runs (1 second to settle, then 1 second of capture). Moving more than about 8 cm or leaving the pose for longer than 0.4 s restarts the count. Brief tracking jitter does not. The Console gives the reason for each restart.
+6. The app then sets Camera pitch, Camera roll and Global offset Z (limits: pitch and roll within 45 deg, offset within 2 m). If you entered a height, it also sets Body scale (limits 0.5 to 1.5). The banner shows the values.
 
 Yaw is not calibrated. Set **Camera yaw** by hand.
 
 ### Leg scale
 
 1. Run the pitch, roll, scale and depth calibration first. The leg scale uses the current pitch and roll.
-2. Click **Calibrate Leg Scale (Touch Toes)**. Capture starts at once.
-3. Bend down and touch your hands to your feet for 15 frames.
-4. The app sets **Leg scale** (limits 0.7 to 1.4) and shows "Calibrated leg scale" in the status bar.
+2. Click **Calibrate Leg Scale (Touch Toes)**. The banner shows the touch toes instructions.
+3. Bend down and touch your feet with your hands. Bent knees are fine. The calibration compares your hands with where the model puts your feet. Only the contact matters. Once both hands are below your knees, hold still for the same 2 second countdown. Moving restarts it. Bending down fast or slowly gives the same result. Only the held position is captured.
+4. The app sets **Leg scale** (limits 0.7 to 1.4) and the banner shows the value.
 
 Click **Save Settings** afterward to keep the results.
 
