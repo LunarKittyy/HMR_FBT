@@ -87,7 +87,8 @@ class PosePipeline:
             self.detector.confidence = det_confidence
             self.detector.max_persons = max_persons
         else:
-            self.detector = PersonDetector(detector, det_confidence, max_persons)
+            self.detector = PersonDetector(detector, det_confidence, max_persons,
+                                           device_id if device in ("cuda", "tensorrt") else 0)
             self.detector(np.zeros((288, 288, 3), np.uint8))
 
         self.detector_stride = max(0, detector_stride)

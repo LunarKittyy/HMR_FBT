@@ -14,18 +14,18 @@ VARIANTS = {"nano": "RFDETRNano", "small": "RFDETRSmall", "medium": "RFDETRMediu
 COCO_PERSON = 1
 
 
-def _torch_device(torch) -> str:
+def _torch_device(torch, index: int = 0) -> str:
     """CUDA only when this torch build ships kernels for the GPU (e.g. cu128 wheels skip pre-Turing cards), else CPU."""
-    if not torch.cuda.is_available():
+    if not torch.cuda.is_available() or index >= torch.cuda.device_count():
         return "cpu"
-    major, minor = torch.cuda.get_device_capability(0)
+    major, minor = torch.cuda.get_device_capability(index)
     for arch in torch.cuda.get_arch_list():
         kind, _, cc = arch.partition("_")
         if not cc.isdigit():
             continue
         a_major, a_minor = int(cc[:-1]), int(cc[-1])
         if (kind == "sm" and a_major == major and a_minor <= minor) or (kind == "compute" and (a_major, a_minor) <= (major, minor)):
-            return "cuda"
+            return f"cuda:{index}"
     print(f"PyTorch has no kernels for this GPU (sm_{major}{minor}); running the person detector on CPU.")
     return "cpu"
 
@@ -33,7 +33,7 @@ def _torch_device(torch) -> str:
 class PersonDetector:
     """Returns `(boxes (N, 4) x1 y1 x2 y2, scores (N,))` for the people in an RGB frame, best first."""
 
-    def __init__(self, variant: str = "medium", confidence: float = 0.5, max_persons: int = 4):
+    def __init__(self, variant: str = "medium", confidence: float = 0.5, max_persons: int = 4, device_id: int = 0):
         import os
         from .models import MODELS_DIR
 
@@ -45,8 +45,8 @@ class PersonDetector:
         import rfdetr
         import torch
 
-        device = _torch_device(torch)
-        if device == "cuda":
+        device = _torch_device(torch, device_id)
+        if device != "cpu":
             torch.backends.cuda.matmul.allow_tf32 = True
             torch.backends.cudnn.allow_tf32 = True
             torch.backends.cudnn.benchmark = True
