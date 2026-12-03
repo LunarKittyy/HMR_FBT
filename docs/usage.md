@@ -158,6 +158,7 @@ Fine-tunes one tracker at a time. Click a node on the small body diagram (Head, 
 | Acceleration prediction strength | 0.0 | 0 to 2. How much acceleration contributes to the prediction lead. |
 | Steady camera distance | on | Smooths only your distance from the camera, which is the shakiest part of the model's output. Walking toward or away from the camera follows about one frame later. |
 | Lock planted feet | on | Holds a foot still while it stands on the ground. It lets go once the foot moves faster than 0.35 m/s or 3 cm away, then catches up with the camera within a frame or two. |
+| Follow VRChat head height | on | Reads VRChat's `Upright` parameter from its OSC output on port 9001 and moves the head, chest, hips and elbows (and the knees halfway) to your real head height, so crouching and standing up don't wait for the camera. It learns your standing height after about a second of standing and fades out when VRChat and the camera disagree by more than about 25 cm. Another OSC app on port 9001 keeps it from working. |
 | Forgiving calibration | off | For noisy tracking, like dim light or a weak camera. The calibration hold allows about 15 cm of movement instead of 8 cm and ignores glitches up to 1 s instead of 0.4 s. It captures for 2 s instead of 1 s. |
 | Log sent tracker positions | off | Prints the tracker positions sent to VRChat to the Console once a second, with each tracker's height relative to the hips. Not saved; start the app with `--log-trackers` to turn it on from the start. |
 

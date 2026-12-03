@@ -605,6 +605,11 @@ class TabsMixin:
             "Lock planted feet", self.vrc_foot_lock,
             tip="Holds a foot completely still while it stands on the ground and lets go as soon as it moves.",
         )
+        self.vrc_head_lead = tk.BooleanVar(value=True)
+        f.check(
+            "Follow VRChat head height", self.vrc_head_lead,
+            tip="Moves the upper body with your real head height from VRChat (OSC output on port 9001), so crouching and standing up don't wait for the camera. Learns your standing height after a second of standing.",
+        )
 
         f.section("Calibration")
         self.calib_forgiving = tk.BooleanVar(value=False)

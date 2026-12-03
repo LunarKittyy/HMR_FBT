@@ -16,6 +16,7 @@ from . import APP_VERSION, ROOT_DIR
 from .camera import CameraGrabber, open_camera
 from .depth import DepthSmoother
 from .footlock import FootLock
+from .upright import HeadLead, UprightListener
 from .runtime import ensure_ort_runtime, ensure_trt_cache, resolve_device_id
 from .tabs import TabsMixin
 from .ui import (
@@ -370,7 +371,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         "mirror", "ovl_hide_camera", "ovl_skeleton", "ovl_filtered_skeleton", "ovl_3d_skeleton", "ovl_boxes", "ovl_timings",
         "vrc_osc_enabled", "vrc_pitch", "vrc_roll", "vrc_yaw", "vrc_scale", "vrc_leg_scale",
         "vrc_knee_straighten", "vrc_off_x", "vrc_off_y", "vrc_off_z", "vrc_real_height", "calib_forgiving",
-        "vrc_head", "vrc_head_rot", "vrc_hips", "vrc_feet", "vrc_foot_rot", "vrc_depth_smooth", "vrc_foot_lock",
+        "vrc_head", "vrc_head_rot", "vrc_hips", "vrc_feet", "vrc_foot_rot", "vrc_depth_smooth", "vrc_foot_lock", "vrc_head_lead",
         "vrc_knees", "vrc_chest", "vrc_elbows",
         "vrc_low_latency", "vrc_cam_drain", "vrc_high_prio", "vrc_target_fps", "vrc_lead_ms", "vrc_accel_strength",
     )
@@ -380,7 +381,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         **dict.fromkeys((
             "mirror", "ovl_hide_camera", "ovl_skeleton", "ovl_filtered_skeleton", "ovl_boxes", "ovl_timings", "vrc_osc_enabled",
             "vrc_head", "vrc_head_rot", "vrc_hips", "vrc_feet", "vrc_foot_rot", "vrc_knees", "vrc_chest",
-            "vrc_elbows", "vrc_low_latency", "vrc_cam_drain", "vrc_log_trackers", "vrc_depth_smooth", "vrc_foot_lock",
+            "vrc_elbows", "vrc_low_latency", "vrc_cam_drain", "vrc_log_trackers", "vrc_depth_smooth", "vrc_foot_lock", "vrc_head_lead",
         ), bool),
         **dict.fromkeys((
             "pose_filter_strength", "vrc_pitch", "vrc_roll", "vrc_yaw", "vrc_scale", "vrc_leg_scale",
@@ -812,6 +813,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
             frame_i = 0
             depth = DepthSmoother()
             foot_lock = FootLock()
+            head_lead, upright = HeadLead(), None
             last_frame_ts = time.perf_counter()
             try:
                 while not self.stop_event.is_set():
@@ -908,6 +910,15 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
                             vertices_local=person.vertices_local,
                             cam_trans=person.cam_trans,
                         )
+                        if rt.vrc_head_lead:
+                            if upright is None:
+                                upright = UprightListener()
+                                if upright.error:
+                                    print(upright.error)
+                            trackers = head_lead(trackers, upright.latest(), now_ts)
+                        elif upright is not None:
+                            upright.close()
+                            upright, head_lead = None, HeadLead()
                         if rt.vrc_foot_lock:
                             trackers = foot_lock(trackers, now_ts)
                         if rt.vrc_osc_enabled:
@@ -953,6 +964,8 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
                             time.sleep(rem)
             finally:
                 grabber.stop()
+                if upright is not None:
+                    upright.close()
         except Exception as e:
             self.after(0, lambda e=e: self._fail(str(e)))
         finally:
