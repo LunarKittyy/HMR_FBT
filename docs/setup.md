@@ -72,8 +72,8 @@ Setup picks the packages from the GPU vendor in `/sys/class/drm`. Set `HMR_GPU=n
 | AMD | CPU wheels, used only to export the detector | `onnxruntime-migraphx` | MIGraphX |
 | None | CPU wheels | `onnxruntime` | CPU |
 
-MIGraphX also needs the system MIGraphX library from ROCm 7.1. On Nobara it is the `migraphx` package; other distributions get it from AMD's ROCm repository. The first start with each model compiles it for the GPU, which takes about a minute per model. The compiled programs are cached in `models/migraphx_cache/`, and later starts take a few seconds.
+MIGraphX also needs the system MIGraphX library from ROCm 7.1. On Nobara it is the `migraphx` package; other distributions get it from AMD's ROCm repository. The first start with each model compiles it for the GPU, which takes about a minute per model. The compiled programs are cached in `models/migraphx_cache/`, and later starts take a few seconds. `onnxruntime-migraphx` is published as `manylinux_2_34` wheels only, so it needs x86_64 Linux with glibc 2.34 or newer (Ubuntu 22.04 and up); on older distributions `run.sh` installs the CPU runtime instead and says so. Unlike the other backends there is no 1.26 build, so it is installed unpinned.
 
-On Linux the GPU list shows only Auto and the process priority option has no effect. Cameras open through V4L2. Virtual cameras (v4l2loopback, used by OBS and phone camera apps) usually have an index of 10 or higher.
+On Linux the GPU list shows the NVIDIA cards from `nvidia-smi` and the other GPUs from `/sys/class/drm`, with the index each backend uses. The process priority option has no effect. Cameras open through V4L2 and are listed by their V4L2 name; on Windows they come from the DirectShow device list, so the names and the indexes agree. Virtual cameras (v4l2loopback on Linux, OBS, phone camera apps, Quest link on Windows) are listed and usually sit at a higher index. A virtual camera whose app is not running stays in the list but fails to open until that app starts.
 
 macOS is not tested. `requirements.txt` installs plain `onnxruntime` there.

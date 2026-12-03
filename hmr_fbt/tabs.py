@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import queue
+import threading
 import tkinter as tk
 from tkinter import ttk
 
 from . import CONSOLE_QUEUE
+from .camera import list_cameras
 from .runtime import AUTO_GPU_LABEL, DEVICES, RUNTIME_BY_LABEL, RUNTIME_LABELS, enumerate_gpus
 from .runtime import default_device as default_device_for
 from .ui import (
@@ -79,6 +81,45 @@ class TabsMixin:
             if self._console_autoscroll.get():
                 self._console_text.see("end")
         self.after(100, self._poll_console_logs)
+
+    def _camera_choices(self) -> list[str]:
+        return [c["label"] for c in self._cameras]
+
+    def _camera_label_for(self, index: int) -> str:
+        """The dropdown label for a device index, even when the scan did not find that camera."""
+        for cam in self._cameras:
+            if cam["index"] == index:
+                return cam["label"]
+        return f"{index}: Camera {index}"
+
+    @staticmethod
+    def _camera_index_from_label(label: str) -> int | None:
+        head, sep, _ = label.partition(":")
+        return int(head) if sep and head.strip().isdigit() else None
+
+    def _rescan_cameras(self) -> None:
+        self._start_camera_scan()
+
+    def _start_camera_scan(self) -> None:
+        """Scan for cameras off the UI thread: probing backends on Windows can take a second or two."""
+        def _work() -> None:
+            found = list_cameras()
+            try:
+                self.after(0, lambda: self._apply_camera_scan(found))
+            except (RuntimeError, tk.TclError):     # window closed while scanning
+                pass
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _apply_camera_scan(self, found: list[dict]) -> None:
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        self._cameras = found
+        self._camera_combo.configure(values=self._camera_choices())
+        self.camera_label.set(self._camera_label_for(self.camera.get()))
 
     def _build_tracking_tab(self, parent: tk.Frame) -> None:
         f = TabForm(parent)
@@ -163,11 +204,42 @@ class TabsMixin:
         )
 
         f.section("Camera and filtering")
+        self._cameras: list[dict] = []      # filled by the background scan so a slow backend cannot delay the window
         self.camera = tk.IntVar(value=0)
-        f.spinbox(
-            "Camera index", self.camera, 0, 15, 1,
-            tip="Webcam device index (0 is usually your primary webcam). Changes take effect immediately.",
+        self.camera_label = tk.StringVar(value="0: Camera 0")
+        self._syncing_camera = False
+
+        def _on_camera_var(*_):
+            if self._syncing_camera:
+                return
+            self._syncing_camera = True
+            try:
+                self.camera_label.set(self._camera_label_for(self.camera.get()))
+            finally:
+                self._syncing_camera = False
+
+        def _on_camera_label(*_):
+            if self._syncing_camera:
+                return
+            self._syncing_camera = True
+            try:
+                index = self._camera_index_from_label(self.camera_label.get())
+                if index is not None and index != self.camera.get():
+                    self.camera.set(index)
+            finally:
+                self._syncing_camera = False
+
+        self.camera.trace_add("write", _on_camera_var)
+        self.camera_label.trace_add("write", _on_camera_label)
+        self._camera_combo = f.combo(
+            "Camera", self.camera_label, self._camera_choices(),
+            tip="Webcam to use, listed with its device name where the system reports one. Changes take effect immediately.",
         )
+        f.button(
+            "Rescan cameras", self._rescan_cameras, pady=SP_XS,
+            tip="Looks for cameras again and refreshes the list, for example after plugging one in or closing an app that held it open.",
+        )
+        self.after(50, self._start_camera_scan)
         self.focal = tk.StringVar(value="")
         f.entry(
             "Focal length (px, optional)", self.focal,
@@ -314,7 +386,7 @@ class TabsMixin:
             "Head position", self.vrc_head,
             tip="Sends head position over OSC so VRChat can align camera-space tracking with your headset.",
         )
-        self.vrc_head_rot = tk.BooleanVar(value=True)
+        self.vrc_head_rot = tk.BooleanVar(value=False)
         f.check(
             "Head yaw alignment", self.vrc_head_rot,
             tip="Sends chest-derived head yaw to VRChat for automatic playspace orientation alignment.",

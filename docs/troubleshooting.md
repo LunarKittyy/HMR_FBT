@@ -23,7 +23,7 @@ Messages appear in the status bar and in the camera feed area. See the Console t
 | "Installing DirectML runtime (one-time download)..." then "Failed to install onnxruntime-directml: ..." | The DirectML package in `.dml_ort\` was missing and the automatic install failed, for example without network access. | Fix the network and start tracking again, or reinstall as in [setup](setup.md). |
 | "Model reload failed: ..." | Changing a model setting while tracking failed to build the new pipeline. | Read the message, set a working value and wait for "Tracking active". |
 | Loading takes a minute or more with MIGraphX | MIGraphX compiles each model for the GPU on its first use. | Wait for the first start to finish. Later starts load the compiled programs from `models/migraphx_cache/`. |
-| Error "MIGraphX needs onnxruntime-migraphx and the system MIGraphX package" | The MIGraphX backend is selected but `onnxruntime-migraphx` or the system MIGraphX library is missing. | Install them as in [setup](setup.md#linux), or choose CPU. |
+| Error "MIGraphX needs onnxruntime-migraphx and the system MIGraphX package" | The MIGraphX backend is selected but `onnxruntime-migraphx` or the system MIGraphX library is missing. | Run `./run.sh` again: it installs `onnxruntime-migraphx` when the venv predates it. If that fails, your distribution is older than glibc 2.34, so use CPU. The system library comes from ROCm 7.1, see [setup](setup.md#linux). |
 | Console shows "The small detector does not run correctly on this GPU with DirectML; running it on the CPU." | A test run of that detector in a separate process failed on this GPU, and the app uses the CPU for it. The result is stored in `models/rfdetr/gpu_probe.json`. | Choose another RF-DETR variant. To test again after a driver update, delete `gpu_probe.json`. |
 | Slow frame rate | Heavy model, backend or GPU. | Use the Latency overlay to see detector and InstantHMR time. Try a smaller Pose model, Kinematic fit crops 0 or 1, a faster backend, or enable **Skip preview frames for lower latency**. |
 
@@ -31,7 +31,7 @@ Messages appear in the status bar and in the camera feed area. See the Console t
 
 | Symptom | Cause | Fix |
 | :--- | :--- | :--- |
-| Error "Camera timed out. Close other apps using the camera and retry." | No frame arrived in about 20 seconds after opening the camera. | Close other apps using the camera, check **Camera index**, and click **Start Tracking** again. |
+| Error "Camera timed out. Close other apps using the camera and retry." | No frame arrived in about 20 seconds after opening the camera. | Close other apps using the camera, pick another entry in **Camera** (and click **Rescan cameras**), and click **Start Tracking** again. |
 | Error "Camera stopped delivering frames." | No new frame for 10 seconds while tracking. | Reconnect the camera and restart tracking. |
 | Error "Focal length must be a number" | The **Focal length** field has text that is not a number. | Enter a number in pixels or clear the field. |
 | Camera feed is the wrong way round | **Mirror camera feed** setting. | Toggle it. |

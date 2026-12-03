@@ -35,19 +35,36 @@ def default_device(gpus: list[dict]) -> str:
         return "cuda" if pre_turing_nvidia() else "tensorrt"
     from importlib.metadata import PackageNotFoundError, version
 
-    for dist, device in (("onnxruntime-migraphx", "migraphx"), ("onnxruntime-gpu", "tensorrt")):
+    # On Linux the installed onnxruntime build decides, preferring the one that matches the GPUs present.
+    has_nvidia = any(g.get("vendor_id") == 0x10DE for g in gpus)
+    has_amd = any(g.get("vendor_id") == 0x1002 for g in gpus)
+    fallback = None
+    for dist, device, wanted in (("onnxruntime-migraphx", "migraphx", has_amd),
+                                 ("onnxruntime-gpu", "tensorrt", has_nvidia)):
         try:
             version(dist)
-            return device
         except PackageNotFoundError:
-            pass
-    return "cpu"
+            continue
+        if wanted:
+            return device
+        fallback = fallback or device
+    return fallback or "cpu"
 
 
 def enumerate_gpus() -> list[dict]:
+    """Hardware GPUs that can run inference: DXGI on Windows, nvidia-smi plus /sys/class/drm on Linux."""
+    try:
+        if sys.platform.startswith("win"):
+            return _enumerate_gpus_windows()
+        if sys.platform.startswith("linux"):
+            return _enumerate_gpus_linux()
+    except Exception:
+        pass
+    return []
+
+
+def _enumerate_gpus_windows() -> list[dict]:
     """Enumerate hardware GPUs via DXGI on Windows (for DirectML and CUDA device selection)."""
-    if not sys.platform.startswith("win"):
-        return []
     try:
         import ctypes
         import ctypes.wintypes as wt
@@ -114,8 +131,10 @@ def enumerate_gpus() -> list[dict]:
                             cuda_idx += 1
                         mem_str = f" ({vram_mb / 1024:.1f} GB)" if vram_mb >= 1024 else (f" ({vram_mb} MB)" if vram_mb > 0 else "")
                         gpus.append({
+                            "index": idx,
                             "dxgi_index": idx,
                             "cuda_index": c_idx,
+                            "migraphx_index": None,
                             "name": name,
                             "vendor_id": int(desc.VendorId),
                             "vram_mb": vram_mb,
@@ -129,6 +148,105 @@ def enumerate_gpus() -> list[dict]:
         return []
 
 
+_LINUX_VENDORS = {0x10DE: "NVIDIA", 0x1002: "AMD", 0x8086: "Intel"}
+
+
+def _linux_nvidia_gpus() -> list[dict]:
+    """NVIDIA GPUs from nvidia-smi: its index is the CUDA device index PyTorch and onnxruntime use."""
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=index,name,memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=10,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):       # no nvidia-smi on an AMD or Intel machine
+        return []
+    gpus: list[dict] = []
+    for line in out.splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 2 or not parts[0].isdigit():
+            continue
+        try:
+            vram_mb = int(float(parts[2])) if len(parts) > 2 and parts[2] else 0
+        except ValueError:
+            vram_mb = 0
+        gpus.append({
+            "cuda_index": int(parts[0]), "migraphx_index": None, "name": parts[1],
+            "vendor_id": 0x10DE, "vram_mb": vram_mb,
+        })
+    return gpus
+
+
+def _linux_pci_id(dev: Path) -> str:
+    """PCI vendor:device id from the sysfs uevent, so an unnamed card still says which one it is."""
+    try:
+        for line in (dev / "uevent").read_text().splitlines():
+            if line.startswith("PCI_ID="):
+                return line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return ""
+
+
+def _linux_drm_gpus(base: Path = Path("/sys/class/drm")) -> list[dict]:
+    """AMD and Intel GPUs from /sys/class/drm, which is what the MIGraphX and OpenCL runtimes number."""
+    gpus: list[dict] = []
+    cards: list[tuple[int, Path]] = []
+    try:
+        for path in base.glob("card[0-9]*"):
+            suffix = path.name[4:]
+            if suffix.isdigit():                      # skip card0-DP-1 style connector entries
+                cards.append((int(suffix), path))
+    except OSError:
+        return gpus
+    for _, card in sorted(cards):
+        dev = card / "device"
+        try:
+            vendor_id = int((dev / "vendor").read_text().strip(), 16)
+        except (OSError, ValueError):
+            continue
+        if vendor_id not in _LINUX_VENDORS:
+            continue
+        name = ""
+        for field in ("product_name", "name"):    # amdgpu exposes product_name; not every driver does
+            try:
+                name = (dev / field).read_text().strip()
+            except OSError:
+                name = ""
+            if name:
+                break
+        vram_mb = 0
+        try:
+            vram_mb = int((dev / "mem_info_vram_total").read_text().strip()) // (1024 * 1024)
+        except (OSError, ValueError):
+            pass
+        pci = _linux_pci_id(dev)
+        gpus.append({
+            "cuda_index": None, "migraphx_index": None,
+            "name": name or f"{_LINUX_VENDORS[vendor_id]} GPU" + (f" ({pci.lower()})" if pci else ""),
+            "vendor_id": vendor_id, "vram_mb": vram_mb,
+        })
+    return gpus
+
+
+def _enumerate_gpus_linux() -> list[dict]:
+    """NVIDIA from nvidia-smi, other GPUs from sysfs, numbered by list position for the GPU dropdown."""
+    gpus = _linux_nvidia_gpus()
+    drm = _linux_drm_gpus()
+    if gpus:                                      # nvidia-smi already lists the NVIDIA cards
+        drm = [g for g in drm if g["vendor_id"] != 0x10DE]
+    gpus.extend(drm)
+    amd_index = 0
+    for pos, g in enumerate(gpus):
+        if g["vendor_id"] == 0x1002:              # ROCm numbers the AMD cards 0..n
+            g["migraphx_index"] = amd_index
+            amd_index += 1
+        g["index"] = pos
+        vram_mb = g["vram_mb"]
+        mem_str = f" ({vram_mb / 1024:.1f} GB)" if vram_mb >= 1024 else (f" ({vram_mb} MB)" if vram_mb > 0 else "")
+        g["label"] = f"{pos}: {g['name']}{mem_str}"
+    return gpus
+
+
 def resolve_device_id(device: str, selection: str, gpus: list[dict]) -> int:
     if device == "cpu":
         return 0
@@ -138,16 +256,25 @@ def resolve_device_id(device: str, selection: str, gpus: list[dict]) -> int:
     for g in gpus:
         if g["label"] == sel:
             if device == "directml":
-                return g["dxgi_index"]
+                return g.get("dxgi_index", 0)
             if device in ("tensorrt", "cuda"):
-                if g["cuda_index"] is None:
+                if g.get("cuda_index") is None:
+                    others = "DirectML" if sys.platform.startswith("win") else "MIGraphX"
                     raise RuntimeError(
                         f"Selected GPU '{g['name']}' does not support CUDA. "
-                        "Switch Inference backend to DirectML or select Auto / an NVIDIA GPU."
+                        f"Switch Inference backend to {others} or select Auto / an NVIDIA GPU."
                     )
                 return g["cuda_index"]
+            if device == "migraphx":
+                if g.get("migraphx_index") is None:
+                    raise RuntimeError(
+                        f"Selected GPU '{g['name']}' is not an AMD GPU. "
+                        "MIGraphX needs an AMD GPU: select Auto, pick an AMD GPU, or use the CPU backend."
+                    )
+                return g["migraphx_index"]
             return 0
     return 0
+
 
 
 def ensure_ort_runtime(device: str, notify: Callable[[str], None]) -> None:

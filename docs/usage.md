@@ -54,7 +54,7 @@ Most controls take effect while tracking. Changing Pose model, Kinematic fit cro
 | Pose model | nano, tiny, small, medium, medium-commercial | InstantHMR backbone size. Medium is the most accurate, nano and tiny run faster. Medium-commercial has the lowest accuracy. |
 | Kinematic fit crops | 0, 1, 2 | Refines the 3D pose with an analytical kinematic fit. 2 is the most accurate, 0 turns the fit off for speed. |
 | Inference backend | TensorRT (NVIDIA), CUDA (NVIDIA), DirectML (any GPU), CPU (slow) | Hardware backend. Default is TensorRT with an NVIDIA GPU present and DirectML otherwise. TensorRT builds an engine cache on first use. NVIDIA GPUs older than the RTX 20 series run CUDA, because TensorRT 10 does not support them. CUDA needs an NVIDIA GPU supported by CUDA 12.8. DirectML covers AMD, Intel and integrated GPUs. |
-| GPU | Auto or a listed GPU | Chooses the GPU for inference. The list shows the GPUs Windows reports, with memory size. Auto uses device 0. |
+| GPU | Auto or a listed GPU | Chooses the GPU for inference. The list shows the GPUs the app found, with memory size: DXGI on Windows, `nvidia-smi` and `/sys/class/drm` on Linux. Auto uses device 0. |
 
 ### Detector
 
@@ -69,7 +69,7 @@ Most controls take effect while tracking. Changing Pose model, Kinematic fit cro
 
 | Control | Range | Effect |
 | :--- | :--- | :--- |
-| Camera index | 0 to 9 | Webcam device number. Changing it while tracking switches camera immediately. |
+| Camera | Auto-detected list | Webcam to use, listed with its device name: on Linux from `/sys/class/video4linux`, on Windows from the DirectShow device list, in the same order OpenCV numbers them, so the name shown is the camera that opens. Virtual cameras (OBS, phone camera apps, NVIDIA Broadcast, Quest link) are listed too. Changing it while tracking switches camera immediately. **Rescan cameras** refreshes the list after plugging a camera in or starting the app that provides a virtual camera. |
 | Focal length (px, optional) | number or blank | Camera focal length in pixels for better depth. Blank estimates it from the frame size. A non-number gives "Focal length must be a number". |
 | Pose filter | none, adaptive-kalman, one-euro, alpha-beta | Temporal smoothing of joint angles and translation. Default is adaptive-kalman. |
 | Filter strength | 0 to 1 | Smoothing amount. 0 turns filtering off. Default 0.10. |

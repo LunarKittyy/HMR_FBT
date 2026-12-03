@@ -300,7 +300,7 @@ class TabForm:
         )
         self.row += 1
 
-    def combo(self, label: str, var: tk.Variable, values: list, tip: str | None = None) -> None:
+    def combo(self, label: str, var: tk.Variable, values: list, tip: str | None = None) -> ttk.Combobox:
         lbl = tk.Label(
             self.parent, text=label, bg=SURFACE, fg=TEXT,
             font=FONT_BODY, anchor="w",
@@ -314,6 +314,7 @@ class TabForm:
         cb.grid(row=self.row, column=0, sticky="ew", padx=PAD, pady=(0, SP_XS))
         self.row += 1
         attach_tooltip((lbl, cb), tip)
+        return cb
 
     def spinbox(self, label: str, var: tk.Variable, from_: float, to: float,
                 increment: float, tip: str | None = None) -> None:
