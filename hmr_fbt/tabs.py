@@ -190,6 +190,11 @@ class TabsMixin:
         )
 
         f.section("Preview overlays")
+        self.ovl_hide_camera = tk.BooleanVar(value=False)
+        f.check(
+            "Hide camera image", self.ovl_hide_camera,
+            tip="Shows the overlays on a black background instead of the camera image, for streaming or screen sharing. Tracking is unchanged.",
+        )
         self.mirror = tk.BooleanVar(value=True)
         f.check(
             "Mirror camera feed", self.mirror,

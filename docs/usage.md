@@ -79,6 +79,7 @@ Most controls take effect while tracking. Changing Pose model, Kinematic fit cro
 
 | Control | Effect |
 | :--- | :--- |
+| Hide camera image | Draws the overlays on a black background instead of the camera image, for streaming or screen sharing. The camera image is never shown while this is on. Tracking is unchanged. |
 | Mirror camera feed | Flips the image horizontally before inference. |
 | 2D skeleton overlay (Blue) | Draws the raw 2D keypoints on the camera feed. |
 | Filtered skeleton overlay (Orange) | Projects the filtered 3D skeleton, the one sent to VRChat, onto the camera feed. |

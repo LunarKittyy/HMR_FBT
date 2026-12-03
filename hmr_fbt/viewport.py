@@ -75,9 +75,9 @@ class ViewportMixin:
                 bgr, line, (14, 14 + line_h * (k + 1)), cv2.FONT_HERSHEY_SIMPLEX,
                 scale * 0.58, (240, 240, 242), max(1, round(scale * 1.3)), cv2.LINE_AA,
             )
-    def _schedule_ui_update(self, bgr: np.ndarray, result) -> None:
+    def _schedule_ui_update(self, bgr: np.ndarray, result, hidden: bool = False) -> None:
         with self._ui_lock:
-            self._pending_ui = (bgr, result)
+            self._pending_ui = (bgr, result, hidden)
             if not self._ui_scheduled:
                 self._ui_scheduled = True
                 self.after(0, self._flush_ui)
@@ -88,8 +88,9 @@ class ViewportMixin:
             self._pending_ui = None
             self._ui_scheduled = False
         if item is not None and not self.stop_event.is_set():
-            bgr, result = item
-            self._show_frame(bgr)
+            bgr, result, hidden = item
+            if hidden or not self.ovl_hide_camera.get():    # drops a camera frame queued just before the image was hidden
+                self._show_frame(bgr)
             if self.ovl_3d_skeleton.get():
                 self._show_3d(result)
 
@@ -113,6 +114,15 @@ class ViewportMixin:
             text=f"{self._stats['fps']:4.1f} fps  |  det {self._stats['det_ms']:4.1f} ms  |  "
                  f"hmr {self._stats['hmr_ms']:4.1f} ms  |  {self._stats['persons']}p"
         )
+
+    def _blank_preview_if_hidden(self) -> None:
+        """Paint the shown preview black at once when the camera image gets hidden, instead of on the next frame."""
+        try:
+            hide = self.ovl_hide_camera.get()
+        except tk.TclError:
+            return
+        if hide and self._photo is not None and self._photo_size is not None:
+            self._photo.paste(Image.new("RGB", self._photo_size))
 
     # ---------------- 3D Preview ----------------
     def _update_3d_panel_visibility(self) -> None:

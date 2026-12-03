@@ -361,7 +361,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
     _SETTING_VARS = (
         "model", "fit", "device", "gpu", "detector", "max_persons", "det_stride", "det_conf",
         "camera", "focal", "pose_filter", "pose_filter_strength", "vrc_deadzone_px",
-        "mirror", "ovl_skeleton", "ovl_filtered_skeleton", "ovl_3d_skeleton", "ovl_boxes", "ovl_timings",
+        "mirror", "ovl_hide_camera", "ovl_skeleton", "ovl_filtered_skeleton", "ovl_3d_skeleton", "ovl_boxes", "ovl_timings",
         "vrc_osc_enabled", "vrc_pitch", "vrc_roll", "vrc_yaw", "vrc_scale", "vrc_leg_scale",
         "vrc_knee_straighten", "vrc_off_x", "vrc_off_y", "vrc_off_z", "vrc_real_height",
         "vrc_head", "vrc_head_rot", "vrc_hips", "vrc_feet", "vrc_foot_rot",
@@ -372,7 +372,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
     # Settings the worker thread reads each frame, as a plain snapshot so it never touches Tk variables.
     _RT_FIELDS = {
         **dict.fromkeys((
-            "mirror", "ovl_skeleton", "ovl_filtered_skeleton", "ovl_boxes", "ovl_timings", "vrc_osc_enabled",
+            "mirror", "ovl_hide_camera", "ovl_skeleton", "ovl_filtered_skeleton", "ovl_boxes", "ovl_timings", "vrc_osc_enabled",
             "vrc_head", "vrc_head_rot", "vrc_hips", "vrc_feet", "vrc_foot_rot", "vrc_knees", "vrc_chest",
             "vrc_elbows", "vrc_low_latency", "vrc_cam_drain", "vrc_log_trackers",
         ), bool),
@@ -466,6 +466,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
             var.trace_add("write", lambda *_: self._schedule_model_reload())
         self.camera.trace_add("write", lambda *_: self._on_camera_change())
         self.vrc_high_prio.trace_add("write", lambda *_: self._apply_process_priority())
+        self.ovl_hide_camera.trace_add("write", lambda *_: self._blank_preview_if_hidden())
         self._apply_process_priority()
 
     def _apply_process_priority(self) -> None:
@@ -906,8 +907,10 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
                     self._record_stats(result)
                     preview_stride = 4 if rt.vrc_low_latency else 1
                     if frame_i % preview_stride == 0:
-                        self._draw_2d_overlay(bgr, result)
-                        self._schedule_ui_update(bgr, result)
+                        hidden = rt.ovl_hide_camera
+                        view = np.zeros_like(bgr) if hidden else bgr    # a fresh black frame: no camera pixels reach the preview
+                        self._draw_2d_overlay(view, result)
+                        self._schedule_ui_update(view, result, hidden)
 
                     tfps = rt.vrc_target_fps
                     if tfps > 0:
