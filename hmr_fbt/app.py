@@ -178,6 +178,21 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         nb = ttk.Notebook(sidebar_wrap, style="App.TNotebook")
         nb.pack(fill="both", expand=True)
 
+        scroll_canvases = set()
+
+        def _wheel(event):
+            """Scrolls the tab under the pointer, whichever control inside it has the pointer."""
+            w = event.widget
+            while w is not None and not isinstance(w, str) and w not in scroll_canvases:
+                w = w.master
+            if w is None or isinstance(w, str):
+                return None
+            w.yview_scroll(-int(event.delta / 120) or (-1 if event.delta > 0 else 1), "units")   # touchpads send small deltas
+            return "break"
+
+        self.bind_all("<MouseWheel>", _wheel, add="+")
+        self.bind_class("TCombobox", "<MouseWheel>", _wheel)                 # scroll the tab, not the selected value
+
         def _make_tab(title: str):
             outer = tk.Frame(nb, bg=BG)
             nb.add(outer, text=title)
@@ -190,8 +205,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
             sb.pack(side="right", fill="y")
             cv.bind("<Configure>", lambda e, c=cv, w=win: c.itemconfigure(w, width=e.width))
             inner.bind("<Configure>", lambda e, c=cv: c.configure(scrollregion=c.bbox("all")))
-            for widget in (cv, inner):
-                widget.bind("<MouseWheel>", lambda e, c=cv: c.yview_scroll(int(-e.delta / 120), "units"))
+            scroll_canvases.add(cv)
             inner.columnconfigure(0, weight=1)
             return inner, cv
 
