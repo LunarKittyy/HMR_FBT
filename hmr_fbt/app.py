@@ -650,6 +650,18 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
     def _notify(self, msg: str) -> None:
         self.after(0, lambda: self.status.set(msg))
         self.after(0, lambda: self._show_message(msg))
+
+    def _download_progress(self, name: str):
+        """A download callback that shows "Downloading the <name> model: x of y MB", at most four times a second."""
+        last = [0.0]
+
+        def report(done: int, total: int) -> None:
+            now = time.perf_counter()
+            if now - last[0] >= 0.25 or done >= total:
+                last[0] = now
+                self._notify(f"Downloading the {name} model: {done / 1e6:.0f} of {total / 1e6:.0f} MB")
+
+        return report
     def build_pipeline(self):
         from instanthmr import PosePipeline
         from instanthmr.detector import make_detector
@@ -667,7 +679,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         hmr_key = (model_name, fit_val, device, device_id, max_persons)
         if self._cached_hmr is None or self._cached_hmr_key != hmr_key:
             ensure_ort_runtime(device, self._notify)
-            model_path = resolve_model(model_name, fit_val)
+            model_path = resolve_model(model_name, fit_val, progress=self._download_progress(model_name))
             if device == "tensorrt" and not pre_turing_nvidia():          # older GPUs run CUDA instead
                 if not ensure_trt_cache(model_path, fit_val, focal, max_persons, self._notify, self.stop_event, device_id=device_id):
                     return None
