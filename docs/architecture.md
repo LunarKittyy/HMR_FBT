@@ -27,7 +27,7 @@ The module list follows the package layout. Responsibilities are described from 
 | `tabs.py` | Builds the Tracking, Calibrate, Offsets, Advanced and Console tabs. |
 | `viewport.py` | Camera feed overlays and the 3D skeleton view. |
 | `ui.py` | Theme colors, tooltips and the form helper used by the tabs. |
-| `runtime.py` | GPU listing, default backend, ONNX Runtime selection (including the DirectML install), TensorRT cache build. |
+| `runtime.py` | GPU listing, default backend, ONNX Runtime selection (including the DirectML install), TensorRT and MIGraphX first builds. |
 | `camera.py` | Camera opening and the threaded frame grabber. |
 | `calibration.py` | T-pose detection and the pitch, roll, depth, scale and leg scale estimates. |
 | `osc.py` | Tracker extraction, prediction, deadzone and the OSC sender. |
@@ -41,7 +41,7 @@ The module list follows the package layout. Responsibilities are described from 
 | Camera grabber thread | Reads frames continuously so a slow inference never blocks the camera. |
 | Detector thread | One worker that runs RF-DETR while the pose model processes the previous frame (async detector). |
 | Model reload thread | Builds a new pipeline after a model setting changes, then swaps it in under a lock. |
-| TensorRT build subprocess | A separate Python process builds the engine cache so it does not hold the GUI's GIL. A reader thread forwards its output to the console. |
+| TensorRT and MIGraphX build subprocess | A separate Python process builds the engine cache, or compiles the models for MIGraphX on their first use, so it does not hold the GUI's GIL. A reader thread forwards its output to the console. |
 
 The capture loop sends updates to the UI with `after(0, ...)`. The preview uses a single pending slot guarded by a lock, and only the latest frame is drawn.
 

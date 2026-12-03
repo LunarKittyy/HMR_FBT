@@ -352,6 +352,12 @@ def ensure_trt_cache(
         f"hmr.warmup({max_persons}); "
         "print('[TensorRT] Engine cache ready.', flush=True)"
     )
+    print(f"[TensorRT] {msg}", flush=True)
+    return _run_build_script(script, "TensorRT cache build", stop_event)
+
+
+def _run_build_script(script: str, label: str, stop_event: threading.Event) -> bool:
+    """Run `script` in a child Python, echoing its output; False if `stop_event` cut it short."""
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
     kwargs: dict = {
@@ -364,7 +370,6 @@ def ensure_trt_cache(
     if sys.platform.startswith("win"):
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
 
-    print(f"[TensorRT] {msg}", flush=True)
     proc = subprocess.Popen([sys.executable, "-c", script], **kwargs)
     output_lines: list[str] = []
 
@@ -391,5 +396,39 @@ def ensure_trt_cache(
     reader.join(timeout=2)
     if proc.returncode != 0:
         err = "".join(output_lines).strip()
-        raise RuntimeError(err.splitlines()[-1] if err else f"TensorRT cache build failed (exit {proc.returncode})")
+        raise RuntimeError(err.splitlines()[-1] if err else f"{label} failed (exit {proc.returncode})")
     return True
+
+
+def ensure_migraphx_cache(
+    model_path: Path, detector: str, det_conf: float, focal: float | None, max_persons: int,
+    notify: Callable[[str], None], stop_event: threading.Event, device_id: int = 0,
+) -> bool:
+    """Compile the pose model and detector for MIGraphX in a child process on first use, so the GUI keeps running."""
+    cache = MODELS_DIR / "migraphx_cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    markers = [cache / f"{model_path.stem}-b{max_persons}-gpu{device_id}.ready",
+               cache / f"rfdetr-{detector}-b{max_persons}-gpu{device_id}.ready"]
+    if all(m.exists() for m in markers):    # a marker per model, detector, batch size and GPU
+        return True
+
+    msg = "Preparing the models for your GPU (first time only, can take a few minutes)..."
+    notify(msg)
+    script = (
+        "import sys; "
+        f"sys.path.insert(0, {str(REPO_DIR)!r}); "
+        "import numpy as np; "
+        "from pathlib import Path; "
+        "from instanthmr.inference import InstantHMR; "
+        "from instanthmr.detector import make_detector; "
+        "print('[MIGraphX] Compiling the pose model...', flush=True); "
+        f"hmr = InstantHMR({str(model_path)!r}, device='migraphx', focal={focal!r}, max_batch={max_persons}, device_id={device_id}); "
+        f"hmr.warmup({max_persons}); "
+        "print('[MIGraphX] Compiling the detector...', flush=True); "
+        f"det = make_detector({detector!r}, {det_conf!r}, {max_persons}, device='migraphx', device_id={device_id}); "
+        "det(np.zeros((288, 288, 3), np.uint8)); "
+        f"[Path(m).touch() for m in {[str(m) for m in markers]!r}]; "
+        "print('[MIGraphX] Models ready.', flush=True)"
+    )
+    print(f"[MIGraphX] {msg}", flush=True)
+    return _run_build_script(script, "MIGraphX model build", stop_event)

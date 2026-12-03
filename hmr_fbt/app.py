@@ -14,7 +14,7 @@ import numpy as np
 
 from . import APP_VERSION, ROOT_DIR
 from .camera import CameraGrabber, open_camera
-from .runtime import ensure_ort_runtime, ensure_trt_cache, resolve_device_id
+from .runtime import ensure_migraphx_cache, ensure_ort_runtime, ensure_trt_cache, resolve_device_id
 from .tabs import TabsMixin
 from .ui import (
     TAB_IDLE, TAB_IDLE_TEXT,
@@ -677,9 +677,14 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         device = self.device.get()
         device_id = resolve_device_id(device, self.gpu.get(), self._gpus)
         hmr_key = (model_name, fit_val, device, device_id, max_persons)
-        if self._cached_hmr is None or self._cached_hmr_key != hmr_key:
+        if device == "migraphx" or self._cached_hmr is None or self._cached_hmr_key != hmr_key:
             ensure_ort_runtime(device, self._notify)
             model_path = resolve_model(model_name, fit_val, progress=self._download_progress(model_name))
+            if device == "migraphx" and not ensure_migraphx_cache(
+                    model_path, self.detector.get(), float(self.det_conf.get()), focal, max_persons,
+                    self._notify, self.stop_event, device_id=device_id):
+                return None
+        if self._cached_hmr is None or self._cached_hmr_key != hmr_key:
             if device == "tensorrt" and not pre_turing_nvidia():          # older GPUs run CUDA instead
                 if not ensure_trt_cache(model_path, fit_val, focal, max_persons, self._notify, self.stop_event, device_id=device_id):
                     return None
