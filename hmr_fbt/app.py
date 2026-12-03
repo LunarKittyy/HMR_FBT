@@ -74,6 +74,8 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         self._bind_realtime_settings()
         self._bind_autosave()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        if "--start" in sys.argv[1:]:    # start tracking right away, handy when launching from inside VR
+            self.after(300, self.start)
 
     def _place_window(self, width: int, height: int, min_w: int, min_h: int) -> None:
         """Centre the window on screen, shrinking it to fit small displays."""
