@@ -14,6 +14,7 @@ import numpy as np
 
 from . import APP_VERSION, ROOT_DIR
 from .camera import CameraGrabber, open_camera
+from .depth import DepthSmoother
 from .runtime import ensure_ort_runtime, ensure_trt_cache, resolve_device_id
 from .tabs import TabsMixin
 from .ui import (
@@ -368,7 +369,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         "mirror", "ovl_hide_camera", "ovl_skeleton", "ovl_filtered_skeleton", "ovl_3d_skeleton", "ovl_boxes", "ovl_timings",
         "vrc_osc_enabled", "vrc_pitch", "vrc_roll", "vrc_yaw", "vrc_scale", "vrc_leg_scale",
         "vrc_knee_straighten", "vrc_off_x", "vrc_off_y", "vrc_off_z", "vrc_real_height", "calib_forgiving",
-        "vrc_head", "vrc_head_rot", "vrc_hips", "vrc_feet", "vrc_foot_rot",
+        "vrc_head", "vrc_head_rot", "vrc_hips", "vrc_feet", "vrc_foot_rot", "vrc_depth_smooth",
         "vrc_knees", "vrc_chest", "vrc_elbows",
         "vrc_low_latency", "vrc_cam_drain", "vrc_high_prio", "vrc_target_fps", "vrc_lead_ms", "vrc_accel_strength",
     )
@@ -378,7 +379,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         **dict.fromkeys((
             "mirror", "ovl_hide_camera", "ovl_skeleton", "ovl_filtered_skeleton", "ovl_boxes", "ovl_timings", "vrc_osc_enabled",
             "vrc_head", "vrc_head_rot", "vrc_hips", "vrc_feet", "vrc_foot_rot", "vrc_knees", "vrc_chest",
-            "vrc_elbows", "vrc_low_latency", "vrc_cam_drain", "vrc_log_trackers",
+            "vrc_elbows", "vrc_low_latency", "vrc_cam_drain", "vrc_log_trackers", "vrc_depth_smooth",
         ), bool),
         **dict.fromkeys((
             "pose_filter_strength", "vrc_pitch", "vrc_roll", "vrc_yaw", "vrc_scale", "vrc_leg_scale",
@@ -808,6 +809,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
             grabber = CameraGrabber(cap, drain=lambda: rt.vrc_cam_drain)
             last_seq = -1
             frame_i = 0
+            depth = DepthSmoother()
             last_frame_ts = time.perf_counter()
             try:
                 while not self.stop_event.is_set():
@@ -848,6 +850,8 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
                             if smoother is None or getattr(smoother, "kind", None) != kind:
                                 smoother = self._smoother = TemporalSmoother(fields=("cam_trans",), strength=strength, kind=kind)
                             result.persons = smoother(result.persons, now_ts)
+                        if rt.vrc_depth_smooth and result.persons:
+                            result.persons[0] = depth(result.persons[0], now_ts)
                     except Exception as e:
                         raise RuntimeError(f"Pipeline error: {e}")
 

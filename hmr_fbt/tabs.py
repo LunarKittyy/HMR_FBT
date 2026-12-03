@@ -594,6 +594,13 @@ class TabsMixin:
             tip="Controls how strongly acceleration contributes to prediction lead, helping trackers follow speeding up and slowing down sooner.",
         )
 
+        f.section("Tracking aids")
+        self.vrc_depth_smooth = tk.BooleanVar(value=True)
+        f.check(
+            "Steady camera distance", self.vrc_depth_smooth,
+            tip="Smooths only how far you are from the camera, the shakiest part of the pose model's output. Walking toward or away from the camera follows about one frame later.",
+        )
+
         f.section("Calibration")
         self.calib_forgiving = tk.BooleanVar(value=False)
         f.check(
