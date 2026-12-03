@@ -52,13 +52,15 @@ class HeadLead:
         self.reset()
 
     def reset(self) -> None:
-        self.stand_h: float | None = None    # camera head-above-feet height while standing, metres
+        self.stand_h: float | None = None    # camera eyes-above-feet height while standing, metres
         self.stand_u: float | None = None    # Upright while standing
         self._samples = 0
         self.shift = 0.0
 
     def __call__(self, trackers: dict[str, np.ndarray], upright: float | None, t: float) -> dict[str, np.ndarray]:
-        cam_h = float(trackers["head"][1] - min(trackers["left_foot"][1], trackers["right_foot"][1]))
+        # eye height, like the headset Upright comes from, so tipping the head down isn't read as a crouch
+        eyes = trackers.get("eyes", trackers["head"])
+        cam_h = float(eyes[1] - min(trackers["left_foot"][1], trackers["right_foot"][1]))
         if upright is None:
             self.shift = 0.0
             return trackers
