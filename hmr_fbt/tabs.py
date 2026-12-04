@@ -244,7 +244,9 @@ class TabsMixin:
         self.focal = tk.StringVar(value="")
         f.entry(
             "Focal length (px, optional)", self.focal,
-            tip="Camera focal length in pixels for more accurate depth estimation. Leave blank to auto-estimate from frame size.",
+            tip="Camera focal length in pixels. It sets the reported distance from the camera: leave it "
+                "blank and the app guesses from the frame size, which is often wrong by two times or more. "
+                "Use the preset button or your camera's specification.",
             number=True,
         )
         self.pose_filter = tk.StringVar(value="adaptive-kalman")
@@ -461,14 +463,6 @@ class TabsMixin:
             tip="Shifts all trackers forward or backward in VRChat space (meters).",
         )
 
-        self.vrc_depth_div = tk.StringVar(value="2")
-        f.entry(
-            "Depth divisor (fwd/back)", self.vrc_depth_div,
-            tip="Divides the camera's forward/back distance by this number. Lower it if steps "
-                "toward or away from the camera move too little, raise it if they move too far. "
-                "1 turns it off. Click Recenter in SteamVR after changing it.",
-            number=True,
-        )
         f.section("Active trackers")
         self.vrc_head = tk.BooleanVar(value=True)
         f.check(
@@ -684,6 +678,13 @@ class TabsMixin:
         )
 
         f.section("Tracking aids")
+        self.vrc_depth_fit = tk.BooleanVar(value=True)
+        f.check(
+            "Measure distance from the image", self.vrc_depth_fit,
+            tip="Places you where your skeleton projects onto the image, so steps toward or away "
+                "from the camera have their real size. Needs the right Focal length. Off uses the "
+                "pose model's own distance, which exaggerates that motion.",
+        )
         self.vrc_depth_smooth = tk.BooleanVar(value=True)
         f.check(
             "Steady camera distance", self.vrc_depth_smooth,

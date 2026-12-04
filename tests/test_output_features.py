@@ -12,27 +12,121 @@ from hmr_fbt.osc import VRChatOSCStreamer
 from hmr_fbt.steamvr import SteamVRStreamer
 
 
-class DepthDivisor(unittest.TestCase):
-    def test_divides_only_depth(self):
-        from hmr_fbt.osc import apply_depth_divisor
+class MeasureDistance(unittest.TestCase):
+    """The camera position solved from the skeleton and the 2D joints, in metres for a known focal length."""
+    FOCAL = 1081.37
+    SHAPE = (1080, 1920)
 
-        t = np.array([0.2, -0.1, 3.0], np.float32)
-        j = t + np.random.default_rng(0).normal(size=(70, 3)).astype(np.float32) * 0.3
-        j2, t2 = apply_depth_divisor(j, t, 2.0)
-        np.testing.assert_allclose(t2, [0.2, -0.1, 1.5], atol=1e-6)
-        np.testing.assert_allclose(j2[:, :2], j[:, :2])
-        # bone lengths are untouched, only the distance to the camera changes
-        np.testing.assert_allclose(j2 - t2, (j - t) * [1, 1, 1], atol=1e-6)
+    @staticmethod
+    def scene(focal=FOCAL, translation=(0.12, -0.35, 2.6)):
+        # A standing body about 1.7 m tall, in the body frame; hips near the origin.
+        rng = np.random.default_rng(1)
+        local = rng.normal(size=(70, 3)).astype(np.float64) * [0.2, 0.5, 0.1]
+        local[:, 1] += np.linspace(0.75, -0.85, 70)  # head high, feet low
+        local[:, 0] = np.where(np.arange(70) % 2, np.abs(local[:, 0]) + 0.12, -np.abs(local[:, 0]) - 0.12)
+        t = np.asarray(translation, np.float64)
+        depth = local[:, 2] + t[2]
+        h, w = MeasureDistance.SHAPE
+        pixels = np.stack([focal * (local[:, 0] + t[0]) / depth + w / 2,
+                           focal * (local[:, 1] + t[1]) / depth + h / 2], axis=1)
+        return local.astype(np.float32), pixels, t
 
-    def test_off_and_invalid(self):
-        from hmr_fbt.osc import apply_depth_divisor
+    def test_recovers_the_true_position_of_a_projected_skeleton(self):
+        from hmr_fbt.depth import fit_camera_translation
 
-        j = np.ones((70, 3), np.float32)
-        t = np.array([0.0, 0.0, 3.0], np.float32)
-        _, t1 = apply_depth_divisor(j, t, 1.0)
-        _, t0 = apply_depth_divisor(j, t, 0.0)
-        self.assertIs(t1, t)
-        self.assertIs(t0, t)
+        local, pixels, truth = self.scene()
+        translation, error = fit_camera_translation(local, pixels, self.FOCAL, self.SHAPE)
+        self.assertLess(error, 1e-3)
+        np.testing.assert_allclose(translation, truth, atol=1e-6)
+
+    def test_a_real_step_is_a_step_of_that_size(self):
+        # Walking 30 cm toward the camera moves the solved position by 30 cm, with the body unchanged.
+        from hmr_fbt.depth import fit_camera_translation
+
+        near = fit_camera_translation(*self.scene(translation=(0.0, -0.35, 2.6))[:2], self.FOCAL, self.SHAPE)[0]
+        far = fit_camera_translation(*self.scene(translation=(0.0, -0.35, 2.9))[:2], self.FOCAL, self.SHAPE)[0]
+        self.assertAlmostEqual(float(far[2] - near[2]), 0.3, places=5)
+
+    def test_distance_scales_with_the_focal_length(self):
+        # A focal length two times too large reports twice the distance: it must be set for the camera.
+        from hmr_fbt.depth import fit_camera_translation
+
+        local, pixels, _ = self.scene(focal=2000.0)
+        translation, _ = fit_camera_translation(local, pixels, 4000.0, self.SHAPE)
+        self.assertAlmostEqual(float(translation[2]), 5.2, delta=0.05)
+
+    def test_survives_keypoint_noise_and_a_few_wrong_keypoints(self):
+        from hmr_fbt.depth import fit_camera_translation
+
+        local, pixels, truth = self.scene()
+        rng = np.random.default_rng(3)
+        noisy = pixels + rng.normal(size=pixels.shape) * 1.0
+        noisy[[3, 9, 11]] += [90.0, -120.0]
+        translation, _ = fit_camera_translation(local, noisy, self.FOCAL, self.SHAPE)
+        np.testing.assert_allclose(translation, truth, atol=0.03)
+
+    def test_refuses_joints_that_do_not_match_the_skeleton(self):
+        from hmr_fbt.depth import fit_camera_translation
+        from hmr_fbt.osc import JOINT_IDX
+
+        local, pixels, _ = self.scene()
+        # A left-right mirrored skeleton: no camera position projects onto it, since x does not depend on distance.
+        mirrored = pixels.copy()
+        mirrored[:, 0] = 2.0 * pixels[:, 0].mean() - mirrored[:, 0]
+        self.assertIsNone(fit_camera_translation(local, mirrored, self.FOCAL, self.SHAPE)[0])
+        self.assertIsNone(fit_camera_translation(local, pixels, 0.0, self.SHAPE)[0])
+        self.assertIsNone(fit_camera_translation(local, pixels, float("nan"), self.SHAPE)[0])
+        broken = pixels.copy()
+        broken[JOINT_IDX["left_hip"]] = np.nan
+        self.assertIsNone(fit_camera_translation(local, broken, self.FOCAL, self.SHAPE)[0])
+
+    def test_person_is_moved_and_the_rest_of_it_is_kept(self):
+        from dataclasses import replace
+
+        from instanthmr import HMRPrediction
+        from hmr_fbt.depth import distance_report, measure_distance
+
+        local, pixels, _ = self.scene()
+        person = HMRPrediction(
+            bbox=np.zeros(4), confidence=1.0, joints_2d=pixels, joints_3d_local=local, cam_trans=np.array([0, 0, 9.0]),
+            mhr_params=np.zeros(204), shape_params=np.zeros(45), focal_length=self.FOCAL,
+            image_shape=self.SHAPE, vertices_local=np.zeros((1, 3)),
+        )
+        moved = measure_distance(person)
+        self.assertAlmostEqual(float(moved.cam_trans[2]), 2.6, places=4)
+        np.testing.assert_array_equal(moved.joints_3d_local, person.joints_3d_local)
+        np.testing.assert_array_equal(person.cam_trans, [0, 0, 9.0])
+        self.assertIn("2.63 m from the camera", distance_report(moved, "1081.37"))
+        self.assertIn("focal 1081 px", distance_report(moved, ""))
+        self.assertIn("set Focal length", distance_report(moved, ""))
+        self.assertNotIn("assumed", distance_report(moved, "1081.37"))
+        without_2d = replace(person, joints_2d=None)
+        self.assertIs(measure_distance(without_2d), without_2d)
+
+
+class DriverValidation(unittest.TestCase):
+    def test_dll_without_the_entry_point_is_not_an_installed_driver(self):
+        # Such a DLL made SteamVR skip the driver with no visible error.
+        import tempfile
+
+        from hmr_fbt import steamvr_installer as installer
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "bin" / "win64").mkdir(parents=True)
+            (root / "driver.vrdrivermanifest").write_text('{"name": "hmrfbt"}', encoding="utf-8")
+            dll = root / "bin" / "win64" / "driver_hmrfbt.dll"
+            dll.write_bytes(b"MZ" + b"\0" * 64)
+            self.assertFalse(installer._valid_driver(root))
+            dll.write_bytes(b"MZ" + b"HmdDriverFactory\0" + b"\0" * 64)
+            self.assertTrue(installer._valid_driver(root))
+            (root / "driver.vrdrivermanifest").write_text('{"name": "other"}', encoding="utf-8")
+            self.assertFalse(installer._valid_driver(root))
+
+    def test_bundled_driver_is_loadable_by_steamvr(self):
+        from hmr_fbt import steamvr_installer as installer
+
+        self.assertTrue(installer._valid_driver(installer.SOURCE_DIR), "the bundled driver DLL is missing or broken")
 
 
 class Capture:

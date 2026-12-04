@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
 import time
@@ -14,7 +15,7 @@ import numpy as np
 
 from . import APP_VERSION, ROOT_DIR
 from .camera import CameraGrabber, open_camera
-from .depth import DepthSmoother
+from .depth import DepthSmoother, distance_report, measure_distance
 from .footlock import FootLock
 from .upright import HeadLead, UprightListener
 from .runtime import ensure_migraphx_cache, ensure_ort_runtime, ensure_trt_cache, resolve_device_id
@@ -63,6 +64,8 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         self._pipeline_lock = threading.Lock()
         self._reload_after_id = None
         self._focal_after_id = None
+        self._depth_log = os.environ.get("HMRFBT_DEPTH_LOG") == "1"
+        self._depth_log_time = 0.0
         self._reloading_models = False
         self._camera_dirty = threading.Event()
         self._worker = None
@@ -393,8 +396,8 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         "camera", "focal", "pose_filter", "pose_filter_strength", "vrc_deadzone_px",
         "mirror", "ovl_hide_camera", "ovl_skeleton", "ovl_filtered_skeleton", "ovl_3d_skeleton", "ovl_boxes", "ovl_timings",
         "steamvr_output", "vrc_pitch", "vrc_roll", "vrc_yaw", "vrc_scale", "vrc_leg_scale",
-        "vrc_knee_straighten", "vrc_off_x", "vrc_off_y", "vrc_off_z", "vrc_real_height", "vrc_depth_div", "calib_forgiving",
-        "vrc_head", "vrc_head_rot", "vrc_hips", "vrc_feet", "vrc_foot_rot", "vrc_depth_smooth", "vrc_foot_lock", "vrc_head_lead",
+        "vrc_knee_straighten", "vrc_off_x", "vrc_off_y", "vrc_off_z", "vrc_real_height", "calib_forgiving",
+        "vrc_head", "vrc_head_rot", "vrc_hips", "vrc_feet", "vrc_foot_rot", "vrc_depth_smooth", "vrc_depth_fit", "vrc_foot_lock", "vrc_head_lead",
         "vrc_knees", "vrc_chest", "vrc_elbows",
         "vrc_low_latency", "vrc_cam_drain", "vrc_high_prio", "vrc_target_fps", "vrc_lead_ms", "vrc_accel_strength",
     )
@@ -404,16 +407,15 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         **dict.fromkeys((
             "mirror", "ovl_hide_camera", "ovl_skeleton", "ovl_filtered_skeleton", "ovl_boxes", "ovl_timings", "steamvr_output",
             "vrc_head", "vrc_head_rot", "vrc_hips", "vrc_feet", "vrc_foot_rot", "vrc_knees", "vrc_chest",
-            "vrc_elbows", "vrc_low_latency", "vrc_cam_drain", "vrc_log_trackers", "vrc_depth_smooth", "vrc_foot_lock", "vrc_head_lead",
+            "vrc_elbows", "vrc_low_latency", "vrc_cam_drain", "vrc_log_trackers", "vrc_depth_smooth", "vrc_depth_fit", "vrc_foot_lock", "vrc_head_lead",
         ), bool),
         **dict.fromkeys((
             "pose_filter_strength", "vrc_pitch", "vrc_roll", "vrc_yaw", "vrc_scale", "vrc_leg_scale",
             "vrc_knee_straighten", "vrc_off_x", "vrc_off_y", "vrc_off_z", "vrc_deadzone_px", "vrc_lead_ms",
             "vrc_accel_strength",
         ), float),
-        "camera": int, "vrc_target_fps": int, "pose_filter": str,
+        "camera": int, "vrc_target_fps": int, "pose_filter": str, "focal": str,
         "vrc_real_height": lambda text: parse_number(text) if text.strip() else None,
-        "vrc_depth_div": lambda text: parse_number(text) if text.strip() else 1.0,
     }
 
     def _snapshot_settings(self) -> dict:
@@ -826,7 +828,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
     # ---------------- Capture Loop ----------------
     def _run(self, pipeline) -> None:
         from .calibration import calibrate_from_joints, calibrate_touch_toes
-        from .osc import VRChatOSCStreamer, extract_trackers, apply_depth_divisor
+        from .osc import VRChatOSCStreamer, extract_trackers
         from .steamvr import SteamVRStreamer
         from instanthmr.smoothing import TemporalSmoother
 
@@ -893,6 +895,13 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
                         with self._pipeline_lock:
                             active_pipe = self.process or pipeline
                             result = active_pipe(rgb, now_ts)
+                        # Distance from the image: place each person where its skeleton projects onto
+                        # the 2D joints, so walking toward or away from the camera moves in real metres.
+                        if rt.vrc_depth_fit and result.persons:
+                            result.persons = [measure_distance(p) for p in result.persons]
+                        if self._depth_log and result.persons and time.perf_counter() - self._depth_log_time >= 1.0:
+                            self._depth_log_time = time.perf_counter()
+                            print(distance_report(result.persons[0], rt.focal), flush=True)
                         kind, strength = self._current_pose_filter()
                         if kind is not None and strength > 0.0:
                             smoother = self._smoother
@@ -944,7 +953,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
 
                                     self.after(0, _apply_cal)
 
-                        body_j, body_trans = apply_depth_divisor(raw_j, person.cam_trans, rt.vrc_depth_div)
+                        body_j, body_trans = raw_j, person.cam_trans
                         trackers = extract_trackers(
                             body_j,
                             pitch_deg=rt.vrc_pitch,

@@ -50,7 +50,7 @@ Roadmap
     <tr>
       <td><b>Spoof as hardware trackers</b></td>
       <td align="center"><code>Medium</code></td>
-      <td>🟡 Implemented via VMT; needs live testing</td>
+      <td>🟢 Windows only + needs camera focal length</td>
     </tr>
     <tr>
       <td><b>Train ML model to refine raw instantHMR</b></td>

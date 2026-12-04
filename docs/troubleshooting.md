@@ -33,7 +33,8 @@ Messages appear in the status bar and in the camera feed area. See the Console t
 | :--- | :--- | :--- |
 | Error "Camera timed out. Close other apps using the camera and retry." | No frame arrived in about 20 seconds after opening the camera. | Close other apps using the camera, pick another entry in **Camera** (and click **Rescan cameras**), and click **Start Tracking** again. |
 | Error "Camera stopped delivering frames." | No new frame for 10 seconds while tracking. | Reconnect the camera and restart tracking. |
-| Error "Focal length must be a number" | The **Focal length** field has text that is not a number. | Enter a number in pixels or clear the field. |
+| Error "SteamVR's HMR_FBT driver is not accepting connections" or no HMR_FBT trackers appear | SteamVR is running but did not load the driver: it was installed or rebuilt after SteamVR started, or the DLL is not loadable. | Restart SteamVR, then restart tracking. If it persists, click **Install driver** (it rebuilds a broken DLL), then restart SteamVR. SteamVR's log is `Steam\logs\vrserver.txt`; look for `Loaded server driver hmrfbt`. |
+| Steps toward or away from the camera are too large or too small | The **Focal length** is wrong or blank, so the measured distance is wrong by the same factor. | Enter the camera's focal length in pixels (1081.37 for the Kinect v2 at 1080p). Measure your distance from the camera and compare it with the "Depth check" line, printed once a second when the app is started with `HMRFBT_DEPTH_LOG=1`. If the reported distance is two times too large, halve the focal length. |
 | Camera feed is the wrong way round | **Mirror camera feed** setting. | Toggle it. |
 | Frames lag behind real movement | Buffered camera frames. | Keep **Drain stale USB camera frames** on, lower **Target FPS** if the GPU is saturated. |
 

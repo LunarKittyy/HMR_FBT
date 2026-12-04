@@ -14,11 +14,16 @@ SOURCE_DIR = ROOT_DIR / "steamvr_driver" / DRIVER_NAME
 
 
 def _valid_driver(root: Path) -> bool:
+    """True when the folder holds our manifest and a DLL that SteamVR can load.
+
+    A DLL without the HmdDriverFactory entry point exists but makes SteamVR skip the driver
+    silently, so it does not count.
+    """
     try:
         manifest = json.loads((root / "driver.vrdrivermanifest").read_text(encoding="utf-8"))
-        return manifest.get("name") == DRIVER_NAME and bool(
-            (root / "bin" / "win64" / "driver_hmrfbt.dll").is_file()
-        )
+        dll = root / "bin" / "win64" / "driver_hmrfbt.dll"
+        return (manifest.get("name") == DRIVER_NAME and dll.is_file()
+                and b"HmdDriverFactory" in dll.read_bytes())
     except (OSError, ValueError, TypeError):
         return False
 
@@ -89,7 +94,7 @@ def install_native_driver() -> Path:
         raise RuntimeError("The bundled SteamVR driver requires 64-bit Windows.")
     if not (SOURCE_DIR / "driver.vrdrivermanifest").is_file():
         raise RuntimeError("The bundled HMR_FBT SteamVR driver is missing from steamvr_driver/hmrfbt.")
-    if not (SOURCE_DIR / "bin" / "win64" / "driver_hmrfbt.dll").is_file():
+    if not _valid_driver(SOURCE_DIR):
         try:
             result = subprocess.run(
                 ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",

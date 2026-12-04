@@ -13,6 +13,12 @@ $command = '"' + $vcvars + '" >nul && "' + $cmake + '" -S "' + $root + '" -B "' 
 cmd.exe /d /s /c $command
 if ($LASTEXITCODE -ne 0) { throw "Native driver build failed with exit code $LASTEXITCODE" }
 $destination = Join-Path $root 'hmrfbt\bin\win64'
-New-Item -ItemType Directory -Force -Path $destination | Out-Null
-Copy-Item -LiteralPath (Join-Path $build 'Release\driver_hmrfbt.dll') -Destination (Join-Path $destination 'driver_hmrfbt.dll') -Force
-Write-Host "Built $destination\driver_hmrfbt.dll"
+$dll = Join-Path $destination 'driver_hmrfbt.dll'
+# CMake links the driver straight into $destination (see CMakeLists.txt). Do not copy anything
+# over it from build\Release: that folder can hold a stale DLL from an older build configuration,
+# and a stale DLL without the entry point makes SteamVR skip the driver silently.
+if (-not (Test-Path -LiteralPath $dll)) { throw "The build finished without $dll" }
+if (-not [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($dll)).Contains('HmdDriverFactory')) {
+    throw "The built driver does not export HmdDriverFactory, so SteamVR would not load it"
+}
+Write-Host "Built $dll"

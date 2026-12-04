@@ -70,7 +70,7 @@ Most controls take effect while tracking. Changing Pose model, Kinematic fit cro
 | Control | Range | Effect |
 | :--- | :--- | :--- |
 | Camera | Auto-detected list | Webcam to use, listed with its device name: on Linux from `/sys/class/video4linux`, on Windows from the DirectShow device list, in the same order OpenCV numbers them, so the name shown is the camera that opens. Virtual cameras (OBS, phone camera apps, NVIDIA Broadcast, Quest link) are listed too. Changing it while tracking switches camera immediately. **Rescan cameras** refreshes the list after plugging a camera in or starting the app that provides a virtual camera. |
-| Focal length (px, optional) | number or blank | Camera focal length in pixels for better depth. Blank estimates it from the frame size. A non-number gives "Focal length must be a number". |
+| Focal length (px, optional) | number or blank | Camera focal length in pixels. It sets the reported distance from the camera. Blank estimates it from the frame size, which is often wrong by two times or more and makes forward and back steps too large or too small. A non-number gives "Focal length must be a number". |
 | Pose filter | none, adaptive-kalman, one-euro, alpha-beta | Temporal smoothing of joint angles and translation. Default is adaptive-kalman. |
 | Filter strength | 0 to 1 | Smoothing amount. 0 turns filtering off. Default 0.10. |
 | Pixel deadzone | 0 to 8 px | Ignores tracker movement smaller than this radius, scaled by depth and focal length. Keeps limbs still while idle. Default 1.5. |
@@ -93,10 +93,12 @@ Most controls take effect while tracking. Changing Pose model, Kinematic fit cro
 
 | Control | Effect |
 | :--- | :--- |
-| Output destination | Left selects VRChat OSC at `127.0.0.1:9000` (default). Right selects native SteamVR generic trackers, provided through the separately installed Virtual Motion Tracker (VMT) driver on port 39570. The driver is not bundled; your existing `00vmt` SteamVR driver is supported. |
+| Output destination | Left selects VRChat OSC at `127.0.0.1:9000` (default). Right selects native SteamVR generic trackers, provided by the HMR_FBT driver bundled in `steamvr_driver/`. |
 | Head position / Head yaw alignment | VRChat alignment aids only. SteamVR continues to obtain head tracking from your headset. |
+| Install driver | Builds the bundled driver if needed and registers it for this Windows user. No admin rights are needed. Restart SteamVR afterwards; the app never restarts it for you. |
+| Recenter SteamVR body to headset | Anchors your current hips to the headset's current position and yaw. It also happens automatically on the first frame and after a pose calibration. |
 
-For SteamVR hardware mode, install VMT if necessary and restart SteamVR before switching output. Open SteamVR's **Devices > Manage Vive Trackers** to assign body roles: `VMT_0` hips, `VMT_1` left foot, `VMT_2` right foot, `VMT_3` left knee, `VMT_4` right knee, `VMT_5` chest, `VMT_6` left elbow and `VMT_7` right elbow. Each body checkbox controls the corresponding virtual tracker. This mode does not send VRChat OSC. Stopping tracking or switching back to OSC disables the virtual trackers; it does not close SteamVR.
+For SteamVR hardware mode, click **Install driver** once, restart SteamVR, then switch the output. The driver assigns the body roles (hips, feet, knees, chest, elbows) itself, so there is nothing to assign in SteamVR. Each body checkbox controls the corresponding tracker. The headset supplies head tracking. This mode does not send VRChat OSC. Stopping tracking or switching back to OSC disables the virtual trackers; it does not close SteamVR.
 
 ### Calibration
 
@@ -120,7 +122,6 @@ For SteamVR hardware mode, install VMT if necessary and restart SteamVR before s
 | Global offset X (right) | -2 to 2 m | Shifts all trackers left or right. |
 | Global offset Y (up) | -2 to 2 m | Shifts all trackers up or down. |
 | Global offset Z (fwd) | -2 to 2 m | Shifts all trackers forward or back. |
-| Depth divisor (fwd/back) | number, default 2 | Divides the distance the camera reports toward and away from it, which is otherwise exaggerated. Raise it if forward/back steps are too large, lower it if too small, 1 turns it off. Click Recenter in SteamVR after changing it. |
 
 ### Active trackers
 
@@ -160,6 +161,7 @@ Fine-tunes one tracker at a time. Click a node on the small body diagram (Head, 
 | Target FPS (0 = uncapped) | 45 | Caps the tracking loop, 0 to 60 in steps of 5. Keeps GPU load steady and leaves room for VRChat. |
 | Velocity + accel prediction lead | 0 ms | 0 to 40 ms. Extrapolates tracker positions forward using velocity and acceleration to offset latency. 0 turns prediction off. |
 | Acceleration prediction strength | 0.0 | 0 to 2. How much acceleration contributes to the prediction lead. |
+| Measure distance from the image | on | Places you where your skeleton projects onto the camera image, so steps toward or away from the camera have their real size in both outputs. It needs the right focal length: a focal length two times too large reports twice the distance. Off uses the pose model's own distance, which exaggerates forward and back motion. To check it, measure your distance from the camera with a tape and compare it with the "Depth check" line. |
 | Steady camera distance | on | Smooths only your distance from the camera, which is the shakiest part of the model's output. Walking toward or away from the camera follows about one frame later. |
 | Lock planted feet | on | Holds a foot still while it stands on the ground. It lets go once the foot moves faster than 0.35 m/s or 3 cm away, then catches up with the camera within a frame or two. |
 | Follow VRChat head height | on | Reads VRChat's `Upright` parameter from its OSC output on port 9001 and moves the head, chest, hips and elbows (and the knees halfway) to your real head height, so crouching and standing up don't wait for the camera. It learns your standing height after about a second of standing and fades out when VRChat and the camera disagree by more than about 25 cm. Another OSC app on port 9001 keeps it from working. |
