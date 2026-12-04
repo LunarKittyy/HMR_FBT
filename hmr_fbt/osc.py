@@ -120,6 +120,7 @@ def extract_trackers(
 
     return {
         "head": head,
+        "eyes": 0.5 * (u[JOINT_IDX["left_eye"]] + u[JOINT_IDX["right_eye"]]),
         "hips": pelvis,
         "chest": chest,
         "left_foot": l_foot_pos,

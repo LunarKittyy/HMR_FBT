@@ -38,7 +38,7 @@ The rest of this page is reference. Skip it until you need a specific setting.
 | :--- | :--- |
 | State badge | `IDLE`, `LOADING`, `LIVE` or `ERROR`. |
 | Stats text | Frame rate, detector time, InstantHMR time and the number of people found. |
-| Start Tracking / Stop | One button. Green **Start Tracking** starts the camera, the pose pipeline and OSC output and shows **Cancel** while it starts (click it to abort). Red **Stop** then stops tracking and releases the camera. |
+| Start Tracking / Stop | One button. Green **Start Tracking** starts the camera, the pose pipeline and OSC output and shows **Cancel** while it starts (click it to abort). Red **Stop** then stops tracking and releases the camera. Start the app with `--start` to begin tracking as soon as it opens. |
 | Save Settings | Writes all settings, calibration values and per-tracker offsets to `hmr_fbt_settings.json` right away. The app also saves them half a second after any change and when it closes. Settings load from that file on the next start. |
 | Reset Defaults | Restores every setting and offset to its default and deletes `hmr_fbt_settings.json`. |
 | Status bar | Current step or error message. |
@@ -156,6 +156,9 @@ Fine-tunes one tracker at a time. Click a node on the small body diagram (Head, 
 | Target FPS (0 = uncapped) | 45 | Caps the tracking loop, 0 to 60 in steps of 5. Keeps GPU load steady and leaves room for VRChat. |
 | Velocity + accel prediction lead | 0 ms | 0 to 40 ms. Extrapolates tracker positions forward using velocity and acceleration to offset latency. 0 turns prediction off. |
 | Acceleration prediction strength | 0.0 | 0 to 2. How much acceleration contributes to the prediction lead. |
+| Steady camera distance | on | Smooths only your distance from the camera, which is the shakiest part of the model's output. Walking toward or away from the camera follows about one frame later. |
+| Lock planted feet | on | Holds a foot still while it stands on the ground. It lets go once the foot moves faster than 0.35 m/s or 3 cm away, then catches up with the camera within a frame or two. |
+| Follow VRChat head height | on | Reads VRChat's `Upright` parameter from its OSC output on port 9001 and moves the head, chest, hips and elbows (and the knees halfway) to your real head height, so crouching and standing up don't wait for the camera. It learns your standing height after about a second of standing and fades out when VRChat and the camera disagree by more than about 25 cm. Another OSC app on port 9001 keeps it from working. |
 | Forgiving calibration | off | For noisy tracking, like dim light or a weak camera. The calibration hold allows about 15 cm of movement instead of 8 cm and ignores glitches up to 1 s instead of 0.4 s. It captures for 2 s instead of 1 s. |
 | Log sent tracker positions | off | Prints the tracker positions sent to VRChat to the Console once a second, with each tracker's height relative to the hips. Not saved; start the app with `--log-trackers` to turn it on from the start. |
 

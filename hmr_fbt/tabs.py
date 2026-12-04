@@ -594,6 +594,23 @@ class TabsMixin:
             tip="Controls how strongly acceleration contributes to prediction lead, helping trackers follow speeding up and slowing down sooner.",
         )
 
+        f.section("Tracking aids")
+        self.vrc_depth_smooth = tk.BooleanVar(value=True)
+        f.check(
+            "Steady camera distance", self.vrc_depth_smooth,
+            tip="Smooths only how far you are from the camera, the shakiest part of the pose model's output. Walking toward or away from the camera follows about one frame later.",
+        )
+        self.vrc_foot_lock = tk.BooleanVar(value=True)
+        f.check(
+            "Lock planted feet", self.vrc_foot_lock,
+            tip="Holds a foot completely still while it stands on the ground and lets go as soon as it moves.",
+        )
+        self.vrc_head_lead = tk.BooleanVar(value=True)
+        f.check(
+            "Follow VRChat head height", self.vrc_head_lead,
+            tip="Moves the upper body with your real head height from VRChat (OSC output on port 9001), so crouching and standing up don't wait for the camera. Learns your standing height after a second of standing.",
+        )
+
         f.section("Calibration")
         self.calib_forgiving = tk.BooleanVar(value=False)
         f.check(
