@@ -292,7 +292,7 @@ class VRChatOSCStreamer:
             self._prev_pos[k] = pos.copy()
         return out
 
-    def send(
+    def build_packets(
         self,
         trackers: dict[str, np.ndarray],
         *,
@@ -310,8 +310,8 @@ class VRChatOSCStreamer:
         offsets: dict[str, tuple[float, float, float, float, float, float]] | None = None,
         deadzone_px: float = 0.0,
         focal_px: float = 1081.37,
-        log: bool = False,
-    ) -> None:
+    ) -> list[tuple[str, list[float]]]:
+        """Apply prediction, offsets and deadzone and build OSC-compatible body poses."""
         if lead_ms > 0.0 and timestamp is not None:
             trackers = self._predict(trackers, timestamp, lead_ms, accel_strength=accel_strength)
         off = offsets or {}
@@ -322,12 +322,10 @@ class VRChatOSCStreamer:
         else:
             dz_m = dz_deg = 0.0
 
-        sent: dict[str, list[float]] = {}
+        packets: list[tuple[str, list[float]]] = []
 
         def _out(address, values):
-            self.client.send_message(address, values)
-            if log and address.endswith("/position"):
-                sent[_TRACKER_NAMES[address.split("/")[3]]] = values
+            packets.append((address, values))
 
         def _pos(key):
             return self._deadzone_pos(key, _apply_pos_off(trackers[key], off.get(key)), dz_m)
@@ -363,6 +361,25 @@ class VRChatOSCStreamer:
             _out("/tracking/trackers/7/rotation", _rot("left_elbow", _basis_to_euler_deg(trackers["left_elbow_right"], trackers["left_elbow_up"])))
             _out("/tracking/trackers/8/position", _pos("right_elbow"))
             _out("/tracking/trackers/8/rotation", _rot("right_elbow", _basis_to_euler_deg(trackers["right_elbow_right"], trackers["right_elbow_up"])))
+        return packets
+
+    def prepared_poses(self, trackers: dict[str, np.ndarray], **options) -> dict[str, dict[str, list[float]]]:
+        """Build body poses independent of their destination, including coord-orientation vectors."""
+        options.update(head=False, head_rot=False)
+        packets = dict(self.build_packets(trackers, **options))
+        result = {str(i): {"position": [0.0] * 3, "rotation": [0.0] * 3} for i in range(1, 9)}
+        for address, values in packets.items():
+            _, _, _, tracker_id, component = address.split("/")
+            result.setdefault(tracker_id, {"position": [0.0] * 3, "rotation": [0.0] * 3})[component] = values
+        return result
+
+    def send(self, trackers: dict[str, np.ndarray], *, log: bool = False, **options) -> None:
+        """Stream tracker poses to VRChat; accepts the same options as build_packets()."""
+        sent: dict[str, list[float]] = {}
+        for address, values in self.build_packets(trackers, **options):
+            self.client.send_message(address, values)
+            if log and address.endswith("/position"):
+                sent[_TRACKER_NAMES[address.split("/")[3]]] = values
         if sent and time.monotonic() - self._last_log >= 1.0:
             self._last_log = time.monotonic()
             print(_format_log(sent), flush=True)

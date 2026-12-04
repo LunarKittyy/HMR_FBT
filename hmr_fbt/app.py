@@ -65,6 +65,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         self._camera_dirty = threading.Event()
         self._worker = None
         self._osc_error = None
+        self._streamer_mode = None
         self._rt = SimpleNamespace()
 
         self._build_ui()
@@ -369,7 +370,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         "model", "fit", "device", "gpu", "detector", "max_persons", "det_stride", "det_conf",
         "camera", "focal", "pose_filter", "pose_filter_strength", "vrc_deadzone_px",
         "mirror", "ovl_hide_camera", "ovl_skeleton", "ovl_filtered_skeleton", "ovl_3d_skeleton", "ovl_boxes", "ovl_timings",
-        "vrc_osc_enabled", "vrc_pitch", "vrc_roll", "vrc_yaw", "vrc_scale", "vrc_leg_scale",
+        "steamvr_output", "vrc_pitch", "vrc_roll", "vrc_yaw", "vrc_scale", "vrc_leg_scale",
         "vrc_knee_straighten", "vrc_off_x", "vrc_off_y", "vrc_off_z", "vrc_real_height", "calib_forgiving",
         "vrc_head", "vrc_head_rot", "vrc_hips", "vrc_feet", "vrc_foot_rot", "vrc_depth_smooth", "vrc_foot_lock", "vrc_head_lead",
         "vrc_knees", "vrc_chest", "vrc_elbows",
@@ -379,7 +380,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
     # Settings the worker thread reads each frame, as a plain snapshot so it never touches Tk variables.
     _RT_FIELDS = {
         **dict.fromkeys((
-            "mirror", "ovl_hide_camera", "ovl_skeleton", "ovl_filtered_skeleton", "ovl_boxes", "ovl_timings", "vrc_osc_enabled",
+            "mirror", "ovl_hide_camera", "ovl_skeleton", "ovl_filtered_skeleton", "ovl_boxes", "ovl_timings", "steamvr_output",
             "vrc_head", "vrc_head_rot", "vrc_hips", "vrc_feet", "vrc_foot_rot", "vrc_knees", "vrc_chest",
             "vrc_elbows", "vrc_low_latency", "vrc_cam_drain", "vrc_log_trackers", "vrc_depth_smooth", "vrc_foot_lock", "vrc_head_lead",
         ), bool),
@@ -440,6 +441,9 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
             return
         try:
             data = json.loads(self.SETTINGS_PATH.read_text(encoding="utf-8"))
+            old_vars = data.get("vars", {})
+            if "steamvr_output" not in old_vars and "vrc_osc_enabled" in old_vars:
+                self.steamvr_output.set(not bool(old_vars["vrc_osc_enabled"]))
             self._apply_settings_dict(data)
         except Exception:
             pass
@@ -800,6 +804,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
     def _run(self, pipeline) -> None:
         from .calibration import calibrate_from_joints, calibrate_touch_toes
         from .osc import VRChatOSCStreamer, extract_trackers
+        from .steamvr import SteamVRStreamer
         from instanthmr.smoothing import TemporalSmoother
 
         rt = self._rt
@@ -938,33 +943,37 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
                             upright, head_lead = None, HeadLead()
                         if rt.vrc_foot_lock:
                             trackers = foot_lock(trackers, now_ts)
-                        if rt.vrc_osc_enabled:
-                            try:
-                                if self._osc_streamer is None:
-                                    self._osc_streamer = VRChatOSCStreamer()
-                                self._osc_streamer.send(
-                                    trackers,
-                                    head=rt.vrc_head,
-                                    head_rot=rt.vrc_head_rot,
-                                    hips=rt.vrc_hips,
-                                    feet=rt.vrc_feet,
-                                    foot_rot=rt.vrc_foot_rot,
-                                    knees=rt.vrc_knees,
-                                    chest=rt.vrc_chest,
-                                    elbows=rt.vrc_elbows,
-                                    lead_ms=rt.vrc_lead_ms,
-                                    accel_strength=rt.vrc_accel_strength,
-                                    timestamp=now_ts,
-                                    offsets={k: tuple(v) for k, v in self._vrc_offsets.items()},
-                                    deadzone_px=rt.vrc_deadzone_px,
-                                    focal_px=float(getattr(person, "focal_length", 1081.37)),
-                                    log=rt.vrc_log_trackers,
-                                )
-                                self._osc_error = None
-                            except Exception as e:
-                                if str(e) != self._osc_error:
-                                    self._osc_error = str(e)
-                                    print(f"OSC send failed: {e}")
+                        try:
+                            streamer_mode = "steamvr" if rt.steamvr_output else "osc"
+                            if self._streamer_mode != streamer_mode:
+                                if isinstance(self._osc_streamer, SteamVRStreamer):
+                                    self._osc_streamer.close()
+                                self._osc_streamer, self._streamer_mode = None, streamer_mode
+                            if self._osc_streamer is None:
+                                self._osc_streamer = SteamVRStreamer() if streamer_mode == "steamvr" else VRChatOSCStreamer()
+                            self._osc_streamer.send(
+                                trackers,
+                                head=rt.vrc_head,
+                                head_rot=rt.vrc_head_rot,
+                                hips=rt.vrc_hips,
+                                feet=rt.vrc_feet,
+                                foot_rot=rt.vrc_foot_rot,
+                                knees=rt.vrc_knees,
+                                chest=rt.vrc_chest,
+                                elbows=rt.vrc_elbows,
+                                lead_ms=rt.vrc_lead_ms,
+                                accel_strength=rt.vrc_accel_strength,
+                                timestamp=now_ts,
+                                offsets={k: tuple(v) for k, v in self._vrc_offsets.items()},
+                                deadzone_px=rt.vrc_deadzone_px,
+                                focal_px=float(getattr(person, "focal_length", 1081.37)),
+                                log=rt.vrc_log_trackers,
+                            )
+                            self._osc_error = None
+                        except Exception as e:
+                            if str(e) != self._osc_error:
+                                self._osc_error = str(e)
+                                print(f"Tracker output failed: {e}")
 
                     self._record_stats(result)
                     preview_stride = 4 if rt.vrc_low_latency else 1
@@ -981,6 +990,12 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
                             time.sleep(rem)
             finally:
                 grabber.stop()
+                if isinstance(self._osc_streamer, SteamVRStreamer):
+                    try:
+                        self._osc_streamer.close()
+                    except OSError:
+                        pass
+                self._osc_streamer, self._streamer_mode = None, None
                 if upright is not None:
                     upright.close()
         except Exception as e:

@@ -89,11 +89,14 @@ Most controls take effect while tracking. Changing Pose model, Kinematic fit cro
 
 ## Calibrate tab
 
-### VRChat OSC
+### Tracker output
 
 | Control | Effect |
 | :--- | :--- |
-| Stream OSC to 127.0.0.1:9000 | Sends tracker positions and rotations to VRChat over UDP. On by default. |
+| Output destination | Left selects VRChat OSC at `127.0.0.1:9000` (default). Right selects native SteamVR generic trackers, provided through the separately installed Virtual Motion Tracker (VMT) driver on port 39570. The driver is not bundled; your existing `00vmt` SteamVR driver is supported. |
+| Head position / Head yaw alignment | VRChat alignment aids only. SteamVR continues to obtain head tracking from your headset. |
+
+For SteamVR hardware mode, install VMT if necessary and restart SteamVR before switching output. Open SteamVR's **Devices > Manage Vive Trackers** to assign body roles: `VMT_0` hips, `VMT_1` left foot, `VMT_2` right foot, `VMT_3` left knee, `VMT_4` right knee, `VMT_5` chest, `VMT_6` left elbow and `VMT_7` right elbow. Each body checkbox controls the corresponding virtual tracker. This mode does not send VRChat OSC. Stopping tracking or switching back to OSC disables the virtual trackers; it does not close SteamVR.
 
 ### Calibration
 

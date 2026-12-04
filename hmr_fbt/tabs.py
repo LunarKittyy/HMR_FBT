@@ -303,11 +303,12 @@ class TabsMixin:
     def _build_calibrate_tab(self, parent: tk.Frame) -> None:
         f = TabForm(parent)
 
-        f.section("VRChat OSC")
-        self.vrc_osc_enabled = tk.BooleanVar(value=True)
-        f.check(
-            "Stream OSC to 127.0.0.1:9000", self.vrc_osc_enabled,
-            tip="Sends tracker positions and rotations to VRChat via UDP OSC on port 9000.",
+        f.section("Tracker output")
+        self.steamvr_output = tk.BooleanVar(value=False)
+        f.switch(
+            "Output destination", "VRChat OSC", "SteamVR hardware", self.steamvr_output,
+            tip="Off = OSC to VRChat at 127.0.0.1:9000. On = real SteamVR trackers through Virtual Motion Tracker (VMT). "
+                "Requires the native VMT driver and running SteamVR; VMT is not bundled. The headset supplies head tracking.",
         )
 
         f.section("Calibration")

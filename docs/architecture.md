@@ -4,7 +4,7 @@ For contributors. The app is the `hmr_fbt` package. `InstantHMR/` is vendored up
 
 ## Data flow
 
-From camera frame to OSC packet:
+From camera frame to the selected tracker output:
 
 1. A camera thread reads frames from OpenCV (`DSHOW`, then `MSMF`, then the default backend on Windows) and holds only the newest one. With **Drain stale USB camera frames** on, it discards up to three queued frames per read.
 2. The capture loop takes the newest unseen frame, mirrors it if **Mirror camera feed** is on, and converts BGR to RGB.
@@ -12,7 +12,7 @@ From camera frame to OSC packet:
 4. The app smooths each person's camera translation (`cam_trans`) with a `TemporalSmoother` of the same filter kind.
 5. If a calibration is running, the raw joints are collected or checked for a T-pose.
 6. `extract_trackers` turns the first person's joints into tracker positions and orientation vectors in Unity coordinates. It applies camera pitch, roll and yaw, body scale, global offsets, Straight-leg assist and Leg scale, and uses mesh vertices for chest and hips orientation.
-7. `VRChatOSCStreamer.send` applies prediction, the per-tracker offsets and the deadzone, converts the vectors to Euler angles and sends the OSC messages by UDP.
+7. `VRChatOSCStreamer.send` applies prediction, the per-tracker offsets and the deadzone, converts the vectors to Euler angles and sends OSC messages to VRChat. Alternatively, `SteamVRStreamer` reuses the same preparation path and sends the body poses to the installed Virtual Motion Tracker (`00vmt`) native SteamVR driver on UDP port 39570 (`/VMT/Room/UEuler`). That driver creates actual `generic_tracker` devices, independent of OSC.
 8. The loop draws overlays on the frame and hands it to the UI thread. If **Target FPS** is set, it sleeps for the rest of the frame time.
 
 ## Modules
@@ -30,7 +30,8 @@ The module list follows the package layout. Responsibilities are described from 
 | `runtime.py` | GPU listing, default backend, ONNX Runtime selection (including the DirectML install), TensorRT and MIGraphX first builds. |
 | `camera.py` | Camera opening and the threaded frame grabber. |
 | `calibration.py` | T-pose detection and the pitch, roll, depth, scale and leg scale estimates. |
-| `osc.py` | Tracker extraction, prediction, deadzone and the OSC sender. |
+| `osc.py` | Tracker extraction, prediction, deadzone and the VRChat OSC sender. |
+| `steamvr.py` | Native SteamVR hardware output and cleanup through VMT. |
 
 ## Threads
 

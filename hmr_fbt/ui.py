@@ -145,6 +145,30 @@ def make_button(parent: tk.Misc, text: str, command, fg: str = TEXT, bg: str = I
     )
 
 
+class Switch(tk.Canvas):
+    """Small accessible two-state switch, with the right-hand state drawn in accent blue."""
+
+    def __init__(self, parent: tk.Misc, var: tk.BooleanVar):
+        super().__init__(parent, width=34, height=18, bg=SURFACE, highlightthickness=0,
+                         cursor="hand2", takefocus=1)
+        self.var = var
+        var.trace_add("write", lambda *_: self._draw())
+        self.bind("<Button-1>", lambda _e: self._toggle())
+        self.bind("<space>", lambda _e: self._toggle())
+        self._draw()
+
+    def _toggle(self):
+        self.var.set(not self.var.get())
+        return "break"
+
+    def _draw(self) -> None:
+        self.delete("all")
+        on = bool(self.var.get())
+        self.create_rectangle(2, 3, 32, 15, fill=ACCENT if on else BORDER, width=0)
+        x = 22 if on else 6
+        self.create_rectangle(x, 5, x + 8, 13, fill="#ffffff", width=0)
+
+
 class Slider(tk.Canvas):
     """Flat slider: filled track from the origin (zero when the range spans it) and a crisp bar thumb."""
 
@@ -377,6 +401,25 @@ class TabForm:
         sc.grid(row=self.row, column=0, sticky="ew", padx=PAD, pady=(SP_XS, SP_SM))
         self.row += 1
         attach_tooltip((hdr, lbl, val_lbl, sc), tip)
+
+    def switch(self, label: str, left: str, right: str, var: tk.BooleanVar, tip: str) -> None:
+        """Two named choices, left for off and right for on."""
+        self.parent.columnconfigure(0, weight=1)
+        row = tk.Frame(self.parent, bg=SURFACE)
+        row.grid(row=self.row, column=0, sticky="ew", padx=PAD, pady=(SP_SM, SP_XS))
+        self.row += 1
+        text = tk.Label(self.parent, text=label, bg=SURFACE, fg=TEXT, font=FONT_BODY, anchor="w")
+        text.grid(row=self.row, column=0, sticky="w", padx=PAD, pady=(0, SP_XS))
+        self.row += 1
+        left_label = tk.Label(row, text=left, bg=SURFACE, fg=TEXT, font=FONT_BODY)
+        left_label.pack(side="left")
+        left_label.bind("<Button-1>", lambda _e: var.set(False))
+        sw = Switch(row, var)
+        sw.pack(side="left", padx=SP_MD)
+        right_label = tk.Label(row, text=right, bg=SURFACE, fg=TEXT, font=FONT_BODY)
+        right_label.pack(side="left")
+        right_label.bind("<Button-1>", lambda _e: var.set(True))
+        attach_tooltip((text, left_label, sw, right_label), tip)
 
     def check(self, text: str, var: tk.BooleanVar, tip: str | None = None) -> None:
         chk = make_check(self.parent, text, var)
