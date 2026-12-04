@@ -35,22 +35,27 @@ Roadmap
     <tr>
       <td><b>Multi-camera setup</b></td>
       <td align="center"><code>Medium</code></td>
-      <td>🟡 Started</td>
+      <td>🟡 Stalled</td>
     </tr>
     <tr>
       <td><b>Resolve jitter</b></td>
       <td align="center"><code>Low</code></td>
-      <td>🟡 Good enough</td>
+      <td>🟢 Good enough</td>
     </tr>
     <tr>
       <td><b>Better GUI</b></td>
       <td align="center"><code>Low</code></td>
-      <td>⚪ Not started</td>
+      <td>🟢 Done</td>
     </tr>
     <tr>
       <td><b>Spoof as hardware trackers</b></td>
       <td align="center"><code>Medium</code></td>
       <td>⚪ Not started</td>
+    </tr>
+    <tr>
+      <td><b>Train ML model to refine raw instantHMR</b></td>
+      <td align="center"><code>Medium</code></td>
+      <td>🟡 Stalled</td>
     </tr>
   </tbody>
 </table>
