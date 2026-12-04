@@ -31,6 +31,29 @@ _PELVIS_FRONT_V = 5718
 _PELVIS_BACK_V = 5737
 
 
+def apply_depth_divisor(joints_3d_cam: np.ndarray, cam_trans: np.ndarray | None,
+                        divisor: float) -> tuple[np.ndarray, np.ndarray | None]:
+    """Divide the camera's forward/back distance by `divisor`.
+
+    The pose model's depth is not metric: it exaggerates motion along the camera axis while the
+    sideways and vertical positions are close. Dividing the translation along the camera's
+    optical axis scales that motion down and leaves x and y untouched. Applies to OSC and
+    SteamVR alike. Recenter afterwards, since the body moves closer to the camera.
+    """
+    d = float(divisor)
+    if not (d > 0.0) or abs(d - 1.0) < 1e-6:
+        return np.asarray(joints_3d_cam, np.float32), cam_trans
+    t = np.asarray(cam_trans, np.float32) if cam_trans is not None else None
+    j = np.array(joints_3d_cam, np.float32, copy=True)
+    if t is None:
+        t = j.mean(axis=0)
+    shift = float(t[2]) * (1.0 - 1.0 / d)
+    j[:, 2] -= shift
+    t = t.copy()
+    t[2] -= shift
+    return j, t
+
+
 def extract_trackers(
     joints_3d_cam: np.ndarray,
     pitch_deg: float = 0.0,

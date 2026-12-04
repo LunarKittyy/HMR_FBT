@@ -18,6 +18,8 @@ from .depth import DepthSmoother
 from .footlock import FootLock
 from .upright import HeadLead, UprightListener
 from .runtime import ensure_migraphx_cache, ensure_ort_runtime, ensure_trt_cache, resolve_device_id
+from .osc import VRChatOSCStreamer
+from .steamvr import SteamVRStreamer
 from .tabs import TabsMixin
 from .ui import (
     TAB_IDLE, TAB_IDLE_TEXT,
@@ -66,6 +68,8 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         self._worker = None
         self._osc_error = None
         self._streamer_mode = None
+        self._steamvr_retry_at = 0.0  # monotonic time of the next allowed connection attempt
+        self._steamvr_retry_reason = None
         self._rt = SimpleNamespace()
 
         self._build_ui()
@@ -136,6 +140,24 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
             "Vertical.TScrollbar", background=SURFACE, troughcolor=BG,
             bordercolor=BG, arrowcolor=MUTED, relief="flat",
         )
+
+    def _connect_steamvr(self):
+        """Connect to the SteamVR driver, retrying at most every two seconds.
+
+        Each attempt checks the driver registration and the pipe. Retrying on
+        every camera frame stalled tracking at a few frames per second.
+        """
+        now = time.monotonic()
+        if now < self._steamvr_retry_at:
+            raise RuntimeError(self._steamvr_retry_reason or "SteamVR tracker connection is still being retried.")
+        self._steamvr_retry_at = now + 2.0
+        try:
+            target = SteamVRStreamer()
+        except Exception as error:  # any failure must be reported, not masked as "pending"
+            self._steamvr_retry_reason = f"{type(error).__name__}: {error}" if not isinstance(error, RuntimeError) else str(error)
+            raise
+        self._steamvr_retry_reason = None
+        return target
 
     def _build_ui(self) -> None:
         self._configure_styles()
@@ -368,10 +390,10 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
     SETTINGS_PATH = ROOT_DIR / "hmr_fbt_settings.json"
     _SETTING_VARS = (
         "model", "fit", "device", "gpu", "detector", "max_persons", "det_stride", "det_conf",
-        "camera", "focal", "vrc_interpolation_fps", "pose_filter", "pose_filter_strength", "vrc_deadzone_px",
+        "camera", "focal", "pose_filter", "pose_filter_strength", "vrc_deadzone_px",
         "mirror", "ovl_hide_camera", "ovl_skeleton", "ovl_filtered_skeleton", "ovl_3d_skeleton", "ovl_boxes", "ovl_timings",
         "steamvr_output", "vrc_pitch", "vrc_roll", "vrc_yaw", "vrc_scale", "vrc_leg_scale",
-        "vrc_knee_straighten", "vrc_off_x", "vrc_off_y", "vrc_off_z", "vrc_real_height", "calib_forgiving",
+        "vrc_knee_straighten", "vrc_off_x", "vrc_off_y", "vrc_off_z", "vrc_real_height", "vrc_depth_div", "calib_forgiving",
         "vrc_head", "vrc_head_rot", "vrc_hips", "vrc_feet", "vrc_foot_rot", "vrc_depth_smooth", "vrc_foot_lock", "vrc_head_lead",
         "vrc_knees", "vrc_chest", "vrc_elbows",
         "vrc_low_latency", "vrc_cam_drain", "vrc_high_prio", "vrc_target_fps", "vrc_lead_ms", "vrc_accel_strength",
@@ -389,8 +411,9 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
             "vrc_knee_straighten", "vrc_off_x", "vrc_off_y", "vrc_off_z", "vrc_deadzone_px", "vrc_lead_ms",
             "vrc_accel_strength",
         ), float),
-        "camera": int, "vrc_target_fps": int, "vrc_interpolation_fps": int, "pose_filter": str,
+        "camera": int, "vrc_target_fps": int, "pose_filter": str,
         "vrc_real_height": lambda text: parse_number(text) if text.strip() else None,
+        "vrc_depth_div": lambda text: parse_number(text) if text.strip() else 1.0,
     }
 
     def _snapshot_settings(self) -> dict:
@@ -803,9 +826,8 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
     # ---------------- Capture Loop ----------------
     def _run(self, pipeline) -> None:
         from .calibration import calibrate_from_joints, calibrate_touch_toes
-        from .osc import VRChatOSCStreamer, extract_trackers
+        from .osc import VRChatOSCStreamer, extract_trackers, apply_depth_divisor
         from .steamvr import SteamVRStreamer
-        from .interpolation import InterpolatingStreamer
         from instanthmr.smoothing import TemporalSmoother
 
         rt = self._rt
@@ -908,6 +930,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
                                     pitch_d, roll_d, depth_d, sc = calibrate_from_joints(frames, real_height_m=rt.vrc_real_height)
 
                                     def _apply_cal(p=pitch_d, r=roll_d, d=depth_d, s=sc):
+                                        self._recenter_steamvr_output(notify=False)
                                         self.vrc_pitch.set(p)
                                         self.vrc_roll.set(r)
                                         self.vrc_off_z.set(d)
@@ -921,8 +944,9 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
 
                                     self.after(0, _apply_cal)
 
+                        body_j, body_trans = apply_depth_divisor(raw_j, person.cam_trans, rt.vrc_depth_div)
                         trackers = extract_trackers(
-                            raw_j,
+                            body_j,
                             pitch_deg=rt.vrc_pitch,
                             roll_deg=rt.vrc_roll,
                             yaw_deg=rt.vrc_yaw,
@@ -931,7 +955,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
                             knee_straighten=rt.vrc_knee_straighten,
                             offset_xyz=(rt.vrc_off_x, rt.vrc_off_y, rt.vrc_off_z),
                             vertices_local=person.vertices_local,
-                            cam_trans=person.cam_trans,
+                            cam_trans=body_trans,
                         )
                         if rt.vrc_head_lead:
                             if upright is None:
@@ -946,16 +970,12 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
                             trackers = foot_lock(trackers, now_ts)
                         try:
                             base_mode = "steamvr" if rt.steamvr_output else "osc"
-                            streamer_mode = f"{base_mode}-interpolated" if rt.vrc_interpolation_fps > 0 else base_mode
-                            if self._streamer_mode != streamer_mode:
+                            if self._streamer_mode != base_mode:
                                 if self._osc_streamer is not None and hasattr(self._osc_streamer, "close"):
                                     self._osc_streamer.close()
-                                self._osc_streamer, self._streamer_mode = None, streamer_mode
+                                self._osc_streamer, self._streamer_mode = None, base_mode
                             if self._osc_streamer is None:
-                                target = SteamVRStreamer() if base_mode == "steamvr" else VRChatOSCStreamer()
-                                if rt.vrc_interpolation_fps > 0:
-                                    target = InterpolatingStreamer(target, rt.vrc_interpolation_fps)
-                                self._osc_streamer = target
+                                self._osc_streamer = self._connect_steamvr() if base_mode == "steamvr" else VRChatOSCStreamer()
                             self._osc_streamer.send(
                                 trackers,
                                 head=rt.vrc_head,
@@ -979,6 +999,14 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
                             if str(e) != self._osc_error:
                                 self._osc_error = str(e)
                                 print(f"Tracker output failed: {e}")
+                                if self._streamer_mode and self._streamer_mode.startswith("steamvr"):
+                                    streamer = self._osc_streamer
+                                    target = getattr(streamer, "target", streamer)
+                                    if streamer is None or getattr(target, "connected", True) is False:
+                                        # Not constructed yet, or the pipe dropped: rebuild on the next frame.
+                                        if streamer is not None:
+                                            streamer.close()
+                                        self._osc_streamer, self._streamer_mode = None, None
 
                     self._record_stats(result)
                     preview_stride = 4 if rt.vrc_low_latency else 1

@@ -402,8 +402,8 @@ class TabForm:
         self.row += 1
         attach_tooltip((hdr, lbl, val_lbl, sc), tip)
 
-    def switch(self, label: str, left: str, right: str, var: tk.BooleanVar, tip: str) -> None:
-        """Two named choices, left for off and right for on."""
+    def switch(self, label: str, left: str, right: str, var: tk.BooleanVar, tip: str) -> tk.Frame:
+        """Two named choices, left for off and right for on. Returns the control row."""
         self.parent.columnconfigure(0, weight=1)
         row = tk.Frame(self.parent, bg=SURFACE)
         row.grid(row=self.row, column=0, sticky="ew", padx=PAD, pady=(SP_SM, SP_XS))
@@ -420,6 +420,7 @@ class TabForm:
         right_label.pack(side="left")
         right_label.bind("<Button-1>", lambda _e: var.set(True))
         attach_tooltip((text, left_label, sw, right_label), tip)
+        return row
 
     def check(self, text: str, var: tk.BooleanVar, tip: str | None = None) -> None:
         chk = make_check(self.parent, text, var)
