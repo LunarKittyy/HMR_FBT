@@ -364,7 +364,7 @@ class VRChatOSCStreamer:
         return packets
 
     def prepared_poses(self, trackers: dict[str, np.ndarray], **options) -> dict[str, dict[str, list[float]]]:
-        """Build body poses independent of their destination, including coord-orientation vectors."""
+        """Normalize OSC packets into stable per-tracker position and rotation maps."""
         options.update(head=False, head_rot=False)
         packets = dict(self.build_packets(trackers, **options))
         result = {str(i): {"position": [0.0] * 3, "rotation": [0.0] * 3} for i in range(1, 9)}

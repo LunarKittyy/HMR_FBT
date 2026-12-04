@@ -47,6 +47,7 @@ From the repo folder, using the `.venv` the exe made:
 
 ```powershell
 .venv\Scripts\python -m hmr_fbt
+.venv\Scripts\python -m unittest discover -s tests -v
 ```
 
 Errors print straight to the terminal, which is handier than the Console tab when something crashes at startup.

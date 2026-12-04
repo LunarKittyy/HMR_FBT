@@ -246,6 +246,14 @@ class TabsMixin:
             tip="Camera focal length in pixels for more accurate depth estimation. Leave blank to auto-estimate from frame size.",
             number=True,
         )
+        self.vrc_interpolation_fps = tk.IntVar(value=0)
+        f.slider(
+            "Experimental interpolated tracker FPS (0 = off)",
+            self.vrc_interpolation_fps, 0, 120, 5, unit="fps", fmt="{:d}",
+            tip="Smooths a 15 fps or slow inference stream by buffering the last two tracker frames and interpolating positions "
+                "and rotations at this rate. Adds about one camera/inference frame of latency (capped at 250 ms). "
+                "Does not predict motion: fast changes, lost tracking and angle flips can still jump. Prediction lead is ignored while enabled. 0 keeps the existing direct output.",
+        )
         self.pose_filter = tk.StringVar(value="adaptive-kalman")
         f.combo(
             "Pose filter", self.pose_filter, POSE_FILTERS,

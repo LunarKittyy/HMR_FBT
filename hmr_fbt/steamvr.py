@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -33,6 +34,21 @@ def find_vmt_driver() -> Path | None:
     return next((root for root in roots if (root / "driver.vrdrivermanifest").is_file()), None)
 
 
+def steamvr_running() -> bool:
+    """Check for SteamVR's server without launching or changing Steam processes."""
+    if not sys.platform.startswith("win"):
+        return False
+    try:
+        result = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq vrserver.exe", "/FO", "CSV", "/NH"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+            timeout=2, creationflags=subprocess.CREATE_NO_WINDOW, check=False,
+        )
+        return result.returncode == 0 and any(line.lower().startswith('"vrserver.exe"') for line in result.stdout.splitlines())
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 class SteamVRStreamer(VRChatOSCStreamer):
     """Send the same body poses to real SteamVR generic_tracker devices, not VRChat OSC.
 
@@ -41,12 +57,14 @@ class SteamVRStreamer(VRChatOSCStreamer):
     """
 
     def __init__(self, host: str = "127.0.0.1", port: int = 39570):
-        super().__init__(host, port)
         if find_vmt_driver() is None:
             raise RuntimeError(
                 "Virtual Motion Tracker (VMT) is not installed. Install it, restart SteamVR, "
                 "then select SteamVR hardware again: https://github.com/gpsnmeajp/VirtualMotionTracker"
             )
+        if not steamvr_running():
+            raise RuntimeError("SteamVR is not running. Start SteamVR; its VMT driver will receive the virtual trackers.")
+        super().__init__(host, port)
         self._enabled: dict[str, list[float]] = {}
 
     def send(self, trackers, **options) -> None:
@@ -59,6 +77,8 @@ class SteamVRStreamer(VRChatOSCStreamer):
         """Emit already filtered or interpolated poses; disables active trackers omitted here."""
         live: dict[str, list[float]] = {}
         for tracker_id, index in _VMT_INDEX.items():
+            if tracker_id not in poses:
+                continue
             pose = poses[tracker_id]
             values = [index, 1, 0.0, *pose["position"], *pose["rotation"]]
             self.client.send_message("/VMT/Room/UEuler", values)

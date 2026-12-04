@@ -32,6 +32,7 @@ The module list follows the package layout. Responsibilities are described from 
 | `calibration.py` | T-pose detection and the pitch, roll, depth, scale and leg scale estimates. |
 | `osc.py` | Tracker extraction, prediction, deadzone and the VRChat OSC sender. |
 | `steamvr.py` | Native SteamVR hardware output and cleanup through VMT. |
+| `interpolation.py` | Experimental fixed-rate interpolation, shared by both tracker outputs. |
 
 ## Threads
 
@@ -51,6 +52,7 @@ The capture loop sends updates to the UI with `after(0, ...)`. The preview uses 
 | Stage | Where | Notes |
 | :--- | :--- | :--- |
 | Pose filter | InstantHMR `PoseFilter` | Filters pose parameters per tracked person. Kinds are adaptive-kalman, one-euro and alpha-beta. |
+| Experimental interpolation | `interpolation.py` | Optional fixed-rate sender thread. Buffers complete tracker packets after prediction, offsets and deadzone, then interpolates positions and shortest-path Euler angles one measured-frame interval behind the latest sample. It disables extrapolating prediction while enabled to avoid competing leads. |
 | Translation filter | `TemporalSmoother` in the app | Filters `cam_trans` after the pipeline. |
 | Prediction | `VRChatOSCStreamer._predict` | Runs on head, hips, chest, feet, knees and elbows positions. Velocity is blended with the previous one (0.4 new, 0.6 old). Acceleration is added when its strength is above 0. The lead is capped at 50 ms and each position change at 0.15 m. A speed and acceleration gate leaves slow movement unchanged. |
 | Deadzone | `VRChatOSCStreamer._deadzone_pos` and `_deadzone_rot` | Holds the last sent value until the change exceeds the deadzone, then moves by the excess. The pixel value converts to meters using the hips distance (at least 1.5 m) and the focal length, and to degrees at 0.4 deg per pixel. |

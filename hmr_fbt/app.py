@@ -368,7 +368,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
     SETTINGS_PATH = ROOT_DIR / "hmr_fbt_settings.json"
     _SETTING_VARS = (
         "model", "fit", "device", "gpu", "detector", "max_persons", "det_stride", "det_conf",
-        "camera", "focal", "pose_filter", "pose_filter_strength", "vrc_deadzone_px",
+        "camera", "focal", "vrc_interpolation_fps", "pose_filter", "pose_filter_strength", "vrc_deadzone_px",
         "mirror", "ovl_hide_camera", "ovl_skeleton", "ovl_filtered_skeleton", "ovl_3d_skeleton", "ovl_boxes", "ovl_timings",
         "steamvr_output", "vrc_pitch", "vrc_roll", "vrc_yaw", "vrc_scale", "vrc_leg_scale",
         "vrc_knee_straighten", "vrc_off_x", "vrc_off_y", "vrc_off_z", "vrc_real_height", "calib_forgiving",
@@ -389,7 +389,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
             "vrc_knee_straighten", "vrc_off_x", "vrc_off_y", "vrc_off_z", "vrc_deadzone_px", "vrc_lead_ms",
             "vrc_accel_strength",
         ), float),
-        "camera": int, "vrc_target_fps": int, "pose_filter": str,
+        "camera": int, "vrc_target_fps": int, "vrc_interpolation_fps": int, "pose_filter": str,
         "vrc_real_height": lambda text: parse_number(text) if text.strip() else None,
     }
 
@@ -805,6 +805,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
         from .calibration import calibrate_from_joints, calibrate_touch_toes
         from .osc import VRChatOSCStreamer, extract_trackers
         from .steamvr import SteamVRStreamer
+        from .interpolation import InterpolatingStreamer
         from instanthmr.smoothing import TemporalSmoother
 
         rt = self._rt
@@ -944,13 +945,17 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
                         if rt.vrc_foot_lock:
                             trackers = foot_lock(trackers, now_ts)
                         try:
-                            streamer_mode = "steamvr" if rt.steamvr_output else "osc"
+                            base_mode = "steamvr" if rt.steamvr_output else "osc"
+                            streamer_mode = f"{base_mode}-interpolated" if rt.vrc_interpolation_fps > 0 else base_mode
                             if self._streamer_mode != streamer_mode:
-                                if isinstance(self._osc_streamer, SteamVRStreamer):
+                                if self._osc_streamer is not None and hasattr(self._osc_streamer, "close"):
                                     self._osc_streamer.close()
                                 self._osc_streamer, self._streamer_mode = None, streamer_mode
                             if self._osc_streamer is None:
-                                self._osc_streamer = SteamVRStreamer() if streamer_mode == "steamvr" else VRChatOSCStreamer()
+                                target = SteamVRStreamer() if base_mode == "steamvr" else VRChatOSCStreamer()
+                                if rt.vrc_interpolation_fps > 0:
+                                    target = InterpolatingStreamer(target, rt.vrc_interpolation_fps)
+                                self._osc_streamer = target
                             self._osc_streamer.send(
                                 trackers,
                                 head=rt.vrc_head,
@@ -990,7 +995,7 @@ class App(TabsMixin, ViewportMixin, tk.Tk):
                             time.sleep(rem)
             finally:
                 grabber.stop()
-                if isinstance(self._osc_streamer, SteamVRStreamer):
+                if self._osc_streamer is not None and hasattr(self._osc_streamer, "close"):
                     try:
                         self._osc_streamer.close()
                     except OSError:
