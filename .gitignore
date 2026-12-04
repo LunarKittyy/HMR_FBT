@@ -7,3 +7,16 @@ __pycache__/
 *.pyo
 *.log
 hmr_fbt_settings.json
+
+# Local working notes and leftover output files
+handoff.md
+run.out
+run.err
+build.out
+build.err
+smoke.out
+smoke.err
+
+# Generated native driver build output (also ignored by steamvr_driver/.gitignore)
+steamvr_driver/build/
+.vs/

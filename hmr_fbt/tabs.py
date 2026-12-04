@@ -8,6 +8,7 @@ from tkinter import ttk
 
 from . import CONSOLE_QUEUE
 from .camera import list_cameras
+from .steamvr_installer import find_native_driver, install_native_driver, is_registered, steamvr_running
 from .runtime import AUTO_GPU_LABEL, DEVICES, RUNTIME_BY_LABEL, RUNTIME_LABELS, enumerate_gpus
 from .runtime import default_device as default_device_for
 from .ui import (
@@ -243,7 +244,9 @@ class TabsMixin:
         self.focal = tk.StringVar(value="")
         f.entry(
             "Focal length (px, optional)", self.focal,
-            tip="Camera focal length in pixels for more accurate depth estimation. Leave blank to auto-estimate from frame size.",
+            tip="Camera focal length in pixels. It sets the reported distance from the camera: leave it "
+                "blank and the app guesses from the frame size, which is often wrong by two times or more. "
+                "Use the preset button or your camera's specification.",
             number=True,
         )
         self.pose_filter = tk.StringVar(value="adaptive-kalman")
@@ -300,15 +303,95 @@ class TabsMixin:
             tip="Displays detector, InstantHMR, and total frame timings in the top-left corner of the camera feed.",
         )
 
+    def _sync_steamvr_driver_controls(self) -> None:
+        try:
+            if not self.winfo_exists():
+                return
+            if is_registered():
+                self._steamvr_install_button.pack_forget()
+            elif not self._steamvr_installing:
+                self._steamvr_install_button.pack(side="left", padx=(SP_SM, 0))
+        except (RuntimeError, tk.TclError):
+            pass
+
+    def _install_steamvr_driver(self) -> None:
+        if self._steamvr_installing:
+            return
+        self._steamvr_installing = True
+        self._steamvr_install_button.configure(state="disabled")
+        self.status.set("Installing the SteamVR driver...")
+        print("Installing the HMR_FBT SteamVR driver for this Windows user...", flush=True)
+
+        def _work() -> None:
+            was_running = steamvr_running()
+            try:
+                install_native_driver()
+                if not is_registered():
+                    raise RuntimeError("SteamVR's driver list was not updated.")
+                message = ("SteamVR driver installed, but SteamVR must be restarted to load it."
+                           if was_running else "SteamVR driver installed. Start (or restart) SteamVR to load it.")
+                self.after(0, lambda: self._steamvr_driver_installed(message))
+            except Exception as error:
+                self.after(0, lambda error=error: self._steamvr_driver_failed(str(error)))
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _steamvr_driver_installed(self, message: str) -> None:
+        self._steamvr_installing = False
+        self._steamvr_install_button.configure(state="normal")
+        self.status.set(message)
+        print(message, flush=True)
+        self._sync_steamvr_driver_controls()
+
+    def _steamvr_driver_failed(self, message: str) -> None:
+        self._steamvr_installing = False
+        self._steamvr_install_button.configure(state="normal")
+        self.status.set(f"SteamVR driver installation failed: {message}")
+        print(f"SteamVR driver installation failed:\n{message}", flush=True)
+        self._sync_steamvr_driver_controls()
+
+    def _recenter_steamvr_output(self, notify: bool = True) -> None:
+        streamer = self._osc_streamer
+        target = getattr(streamer, "target", streamer)
+        if (streamer is None or target is None or not (self._streamer_mode or "").startswith("steamvr")
+                or not hasattr(target, "recenter")):
+            # Say why there is no connection: the last output error is the useful part.
+            reason = self._osc_error or "SteamVR hardware output is off or tracking is not running."
+            if notify:
+                self._calib_say(f"Cannot recenter SteamVR: {reason}", "error")
+            return
+        try:
+            target.recenter()
+            if notify:
+                self._calib_say("SteamVR recenter requested; keep the headset on and tracking active", "done")
+        except Exception as error:
+            if notify:
+                self._calib_say(f"SteamVR recenter failed: {error}", "error")
+
     def _build_calibrate_tab(self, parent: tk.Frame) -> None:
         f = TabForm(parent)
 
-        f.section("VRChat OSC")
-        self.vrc_osc_enabled = tk.BooleanVar(value=True)
-        f.check(
-            "Stream OSC to 127.0.0.1:9000", self.vrc_osc_enabled,
-            tip="Sends tracker positions and rotations to VRChat via UDP OSC on port 9000.",
+        f.section("Tracker output")
+        self.steamvr_output = tk.BooleanVar(value=False)
+        output_row = f.switch(
+            "Output destination", "VRChat OSC", "SteamVR hardware", self.steamvr_output,
+            tip="Off = OSC to VRChat at 127.0.0.1:9000. On = real SteamVR trackers through the bundled HMR_FBT native driver. "
+                "Click Install driver if needed, then restart SteamVR. The headset supplies head tracking and anchors body space.",
         )
+        self._steamvr_install_button = make_button(
+            output_row, "Install driver", self._install_steamvr_driver, pady=SP_XS,
+        )
+        self._steamvr_install_button.pack(side="left", padx=(SP_SM, 0))
+        attach_tooltip(self._steamvr_install_button,
+                        "Builds and registers the bundled native driver for this Windows user. No VMT download or admin rights are needed. "
+                        "Restart SteamVR after installation; this app never restarts it for you.")
+        self._steamvr_recenter_button = f.button(
+            "Recenter SteamVR body to headset", self._recenter_steamvr_output,
+            tip="Anchors your current hips to the headset's current raw-space position and yaw. "
+                "Stand naturally with the headset on and tracking active. Repeats automatically after a successful pose calibration.",
+        )
+        self._steamvr_installing = False
+        self.after(50, self._sync_steamvr_driver_controls)
 
         f.section("Calibration")
         self.vrc_real_height = tk.StringVar(value="")
@@ -595,6 +678,13 @@ class TabsMixin:
         )
 
         f.section("Tracking aids")
+        self.vrc_depth_fit = tk.BooleanVar(value=True)
+        f.check(
+            "Measure distance from the image", self.vrc_depth_fit,
+            tip="Places you where your skeleton projects onto the image, so steps toward or away "
+                "from the camera have their real size. Needs the right Focal length. Off uses the "
+                "pose model's own distance, which exaggerates that motion.",
+        )
         self.vrc_depth_smooth = tk.BooleanVar(value=True)
         f.check(
             "Steady camera distance", self.vrc_depth_smooth,

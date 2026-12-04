@@ -4,7 +4,7 @@ This was practically 100% vibe-coded, don't ask me question about this 'cause id
 >it works on my machine
 
 
-Live webcam full-body tracking for VR powered by [InstantHMR](InstantHMR/README.md) and RF-DETR, streaming 6-DOF tracker positions and rotations over OSC (`127.0.0.1:9000`).
+Live webcam full-body tracking for VR powered by [InstantHMR](InstantHMR/README.md) and RF-DETR, streaming 6-DOF tracker positions and rotations over OSC (`127.0.0.1:9000`) or as native SteamVR trackers through the separately installed Virtual Motion Tracker driver.
 (using a kinect v2 as a camera, but you don't need to. it's just that it's the best webcam I currently have)
 
 Roadmap
@@ -50,7 +50,7 @@ Roadmap
     <tr>
       <td><b>Spoof as hardware trackers</b></td>
       <td align="center"><code>Medium</code></td>
-      <td>⚪ Not started</td>
+      <td>🟢 Windows only + needs camera focal length</td>
     </tr>
     <tr>
       <td><b>Train ML model to refine raw instantHMR</b></td>

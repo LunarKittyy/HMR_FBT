@@ -1,0 +1,6 @@
+{
+  "jsonid": "legacy_binding",
+  "controller_type": "hmrfbt_tracker",
+  "description": "HMR_FBT trackers expose tracking poses only; no controller inputs.",
+  "bindings": {}
+}

@@ -1,0 +1,9 @@
+{
+  "jsonid": "input_profile",
+  "controller_type": "hmrfbt_tracker",
+  "device_class": "generic_tracker",
+  "resource_root": "hmrfbt",
+  "title": "HMR_FBT Generic Tracker",
+  "legacy_binding": "{hmrfbt}/resources/input/legacy_bindings.json",
+  "input_source": {}
+}
