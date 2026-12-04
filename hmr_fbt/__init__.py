@@ -4,7 +4,7 @@ import queue
 import sys
 from pathlib import Path
 
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.3.0"
 ROOT_DIR = Path(__file__).resolve().parent.parent
 MODELS_DIR = ROOT_DIR / "models"
 REPO_DIR = ROOT_DIR / "InstantHMR"
